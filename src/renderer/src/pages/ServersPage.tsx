@@ -419,7 +419,7 @@ export function ServersPage() {
                         <Button variant="ghost" size="sm" onClick={() => setCreationWarning(null)}>Dismiss</Button>
                     </AlertAction>
                 </Alert>
-            )
+            )}
             <AnimatePresence>
                 {successMessage && (
                     <motion.div
