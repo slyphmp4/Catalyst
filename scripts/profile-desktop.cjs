@@ -124,7 +124,24 @@ if (!process.versions.electron) {
       await run("Array.from(document.querySelectorAll('main button')).find(el=>el.textContent.includes('Save Performance Settings')).click()");
       await until("document.querySelector('[aria-label=\"Dismiss saved settings message\"]')");
       await wait(420);
-      await capture("saved", "[role=alert]:has(button),[role=status]:has(button)");
+      await capture("saved", ".save-notice");
+      await run(`(() => {
+        const node = document.querySelector('.save-notice');
+        node.querySelector('p:last-child').textContent = 'Сохранена резервная копия ' + 'Июль_2026_Мой_сервер_Purpur_'.repeat(4) + '.zip';
+        node.style.width = '320px';
+      })()`);
+      await wait(120);
+      await capture("long", ".save-notice");
+      const layout = await run(`(() => {
+        const node = document.querySelector('.save-notice');
+        const text = node.querySelector('p:last-child').getBoundingClientRect();
+        const close = node.querySelector('button').getBoundingClientRect();
+        return {
+          font: [...document.fonts].some(font => font.family.includes('Inter') && font.status === 'loaded'),
+          fits: node.scrollWidth <= node.clientWidth && text.right + 10 <= close.left && text.bottom <= node.getBoundingClientRect().bottom - 14,
+        };
+      })()`);
+      assert.deepEqual(layout, { font: true, fits: true });
     }
   }
 

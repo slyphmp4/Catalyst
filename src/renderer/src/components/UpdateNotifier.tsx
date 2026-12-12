@@ -24,29 +24,21 @@ export function UpdateNotifier({ updateInfo }: { updateInfo: UpdateCheckResult }
     return (
         <AlertDialog open={open} onOpenChange={setOpen}>
             <AlertDialogContent className="flex max-h-[80vh] flex-col border-border bg-popover">
-                <AlertDialogHeader>
+                <AlertDialogHeader className="shrink-0">
                     <AlertDialogTitle>Update available</AlertDialogTitle>
                     <AlertDialogDescription asChild>
-                        <div className="text-muted-foreground">
-                            <p>
-                                A new version of Catalyst is available.
-                                <br />
-                                Current:{" "}
-                                <span className="font-medium text-destructive">
-                                    {updateInfo.currentVersion}
-                                </span>
-                                {" -> "}
-                                Latest:{" "}
-                                <span className="font-medium text-primary">
-                                    {updateInfo.latestVersion}
-                                </span>
+                        <div className="space-y-2">
+                            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                                <span>Installed {updateInfo.currentVersion}</span>
+                                <span aria-hidden="true">→</span>
+                                <span className="font-medium text-foreground">Latest {updateInfo.latestVersion}</span>
                             </p>
                             {(updateInfo.releaseName || updateInfo.publishedAt) && (
-                                <p className="mt-2 text-xs">
-                                    {updateInfo.releaseName || `Catalyst ${updateInfo.latestVersion}`}
-                                    {updateInfo.publishedAt
-                                        ? ` - ${updateInfo.publishedAt.slice(0, 10)}`
-                                        : ""}
+                                <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px] leading-5">
+                                    {updateInfo.releaseName && <span>{updateInfo.releaseName}</span>}
+                                    {updateInfo.publishedAt && <time dateTime={updateInfo.publishedAt}>
+                                        {updateInfo.publishedAt.slice(0, 10)}
+                                    </time>}
                                 </p>
                             )}
                         </div>
@@ -54,11 +46,11 @@ export function UpdateNotifier({ updateInfo }: { updateInfo: UpdateCheckResult }
                 </AlertDialogHeader>
 
                 {updateInfo.releaseNotes ? (
-                    <div className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/30 p-3 pr-4 text-sm leading-relaxed text-muted-foreground">
+                    <div className="min-h-20 max-h-[40vh] overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-muted/30 p-4 text-sm leading-[1.55] text-muted-foreground">
                         {updateInfo.releaseNotes}
                     </div>
                 ) : updateInfo.changelog && updateInfo.changelog.length > 0 ? (
-                    <div className="-mr-1 max-h-[40vh] space-y-4 overflow-y-auto pr-1">
+                    <div className="max-h-[40vh] min-h-20 space-y-4 overflow-y-auto pr-2">
                         {updateInfo.changelog.map((entry) => (
                             <div key={entry.version} className="space-y-1.5">
                                 <h4 className="text-sm font-semibold text-foreground">
@@ -68,7 +60,7 @@ export function UpdateNotifier({ updateInfo }: { updateInfo: UpdateCheckResult }
                                         {entry.title ? ` - ${entry.title}` : ""}
                                     </span>
                                 </h4>
-                                <ul className="list-inside list-disc space-y-0.5 pl-1 text-sm text-muted-foreground">
+                                <ul className="list-outside list-disc space-y-1 pl-5 text-sm leading-[1.5] text-muted-foreground">
                                     {entry.changes.map((change, i) => (
                                         <li key={i}>{change}</li>
                                     ))}
@@ -78,7 +70,7 @@ export function UpdateNotifier({ updateInfo }: { updateInfo: UpdateCheckResult }
                     </div>
                 ) : null}
 
-                <AlertDialogFooter>
+                <AlertDialogFooter className="shrink-0">
                     <AlertDialogCancel className="border-border bg-transparent text-foreground hover:bg-muted">
                         Later
                     </AlertDialogCancel>

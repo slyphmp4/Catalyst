@@ -27,7 +27,8 @@ import {
     SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Alert, AlertDescription, AlertTitle, AlertAction } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { SaveNotice, type SaveMessage } from "@/components/ui/save-notice"
 import {
     Dialog,
     DialogContent,
@@ -72,7 +73,7 @@ import {
     X,
     Info,
     ShieldCheck,
-    CheckCircle2,
+
     Check,
     Gauge,
     File,
@@ -893,7 +894,6 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     const [properties, setProperties] = useState<ServerProperty[]>([])
     const propertiesRequest = useRef(0)
     const [propsSaving, setPropsSaving] = useState(false)
-    const [propsSuccess, setPropsSuccess] = useState(false)
     const [propsFilter, setPropsFilter] = useState("")
 
     // Whitelist state
@@ -913,7 +913,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     const [customRamMB, setCustomRamMB] = useState(() => String(server.ramMB))
     const [javaPath, setJavaPath] = useState(server.javaPath ?? "")
     const [settingsSaving, setSettingsSaving] = useState(false)
-    const [settingsSuccess, setSettingsSuccess] = useState(false)
+    const [notice, setNotice] = useState<SaveMessage | null>(null)
+    const dismissNotice = useCallback(() => setNotice(null), [])
     const [maxRamMB, setMaxRamMB] = useState(16384)
 
     // EULA dialog state
@@ -1471,13 +1472,18 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const handleSaveProperties = async () => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         setPropsSaving(true)
         try {
             const result = await window.context.saveServerProperties(id, properties)
             if (result.success) {
                 await refreshServers()
-                setPropsSuccess(true)
-                safeTimeout(() => setPropsSuccess(false), 3000)
+                setNotice({
+                    title: "Properties saved",
+                    description: isOnline ? "Restart the server to apply the changes." : "Changes will apply on the next start.",
+                    dismissLabel: "Dismiss saved properties message",
+                })
             } else {
                 setError(result.error || "Failed to save server properties")
             }
@@ -1785,6 +1791,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const handleSaveSettings = async () => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         const effectiveRam = server?.framework === "Velocity" ? server.ramMB :
             ramOption === "custom"
                 ? parseInt(customRamMB, 10) || 0
@@ -1812,8 +1820,11 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
             })
             if (result.success) {
                 await refreshServers()
-                setSettingsSuccess(true)
-                safeTimeout(() => setSettingsSuccess(false), 3000)
+                setNotice({
+                    title: "Settings saved",
+                    description: isOnline ? "Restart the server to apply runtime changes." : "Runtime changes will apply on the next start.",
+                    dismissLabel: "Dismiss saved settings message",
+                })
             } else {
                 setError(result.error || "Failed to save settings")
             }
@@ -1886,11 +1897,15 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const handleRestoreBackup = async (filename: string) => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         const result = await window.context.restoreBackup(id, filename)
         if (result.success) {
-            // maybe refresh file list?
-             setSettingsSuccess(true)
-             safeTimeout(() => setSettingsSuccess(false), 3000)
+            setNotice({
+                title: "Backup restored",
+                description: filename,
+                dismissLabel: "Dismiss backup restore message",
+            })
         } else {
              setError(result.error || "Failed to restore backup")
         }
@@ -2077,6 +2092,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                 </div>
             </header>
 
+            {notice && <SaveNotice message={notice} onDismiss={dismissNotice} />}
             {error && (
                 <div className="px-8">
                     <Alert variant="destructive">
@@ -2148,18 +2164,6 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             </div>
                         </CardHeader>
                         <CardContent>
-                            {propsSuccess && (
-                                <Alert className="mb-4 border-primary/30 bg-primary/10">
-                                    <CheckCircle2 className="h-4 w-4 text-primary" />
-                                    <AlertTitle className="text-primary">
-                                        Saved
-                                    </AlertTitle>
-                                    <AlertDescription className="text-muted-foreground">
-                                        Restart the server for changes to take
-                                        effect.
-                                    </AlertDescription>
-                                </Alert>
-                            )}
                             {properties.length === 0 ? (
                                 <div className="flex items-center gap-2 text-muted-foreground text-sm">
                                     <Info className="h-4 w-4" />
@@ -3069,26 +3073,6 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                 {/* Settings Tab */}
                 <TabsContent value="settings" className="mt-0 px-8 pt-6 space-y-8 pb-10 max-h-[75vh] overflow-y-auto pr-2">
                     
-                    {/* Fixed Success Alert */}
-                    {settingsSuccess && (
-                        <div className="fixed bottom-6 right-6 z-50 w-[380px] animate-in slide-in-from-bottom-5 fade-in duration-300">
-                             <Alert className="border-primary/40 bg-primary/10 text-primary shadow-xl">
-                                <CheckCircle2 className="h-4 w-4" />
-                                <AlertTitle>Success</AlertTitle>
-                                <AlertDescription>
-                                    {isOnline
-                                        ? "Settings saved. RAM changes will apply on next server restart."
-                                        : "Settings saved. RAM changes will apply on next server start."}
-                                </AlertDescription>
-                                <AlertAction>
-                                    <Button aria-label="Dismiss saved settings message" variant="ghost" size="icon" className="-mt-2 -mr-2 h-8 w-8 text-primary/60 hover:text-primary" onClick={() => setSettingsSuccess(false)}>
-                                        <X className="h-4 w-4" />
-                                    </Button>
-                                </AlertAction>
-                             </Alert>
-                        </div>
-                    )}
-
                     {server.framework === "Fabric" && (
                         <FabricLoaderSettings key={server.id} server={server} onUpdated={refreshServers} />
                     )}

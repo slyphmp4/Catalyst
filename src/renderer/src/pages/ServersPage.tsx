@@ -37,7 +37,7 @@ import {
     PaginationNext,
     PaginationPrevious,
 } from "@/components/ui/pagination"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
 import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight, Link2 } from "lucide-react"
 import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
@@ -412,7 +412,14 @@ export function ServersPage() {
                 </div>
             </header>
 
-            {creationWarning && <Alert variant="destructive"><AlertDescription>{creationWarning}</AlertDescription><Button variant="ghost" size="sm" onClick={()=>setCreationWarning(null)}>Dismiss</Button></Alert>}
+            {creationWarning && (
+                <Alert variant="destructive" className="items-center">
+                    <AlertDescription>{creationWarning}</AlertDescription>
+                    <AlertAction>
+                        <Button variant="ghost" size="sm" onClick={() => setCreationWarning(null)}>Dismiss</Button>
+                    </AlertAction>
+                </Alert>
+            )
             <AnimatePresence>
                 {successMessage && (
                     <motion.div
