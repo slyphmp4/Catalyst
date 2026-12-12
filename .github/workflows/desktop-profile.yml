@@ -18,6 +18,7 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - run: npm run test:unit -- --run src/renderer/src/__test__/analytics-snapshot.test.ts src/renderer/src/__test__/App.test.tsx
       - run: npm run build
       - run: node -e "require('electron')"
       - name: Measure offline app in fresh profiles
