@@ -1,6 +1,5 @@
 import { memo, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
-import { motion } from "motion/react"
 import {
     Activity,
     ArrowUpRight,
@@ -18,30 +17,6 @@ import { RadialGauge } from "@/components/ui/radial-gauge"
 import { AnimatedNumber } from "@/components/ui/animated-number"
 import { useServerStore, type ServerEvent } from "@/stores/serverStore"
 import catalystIcon from "../../../../resources/icon.png"
-
-const DASHBOARD_EASE = [0.22, 1, 0.36, 1] as const
-
-const dashboardSequence = {
-    hidden: {},
-    show: {
-        transition: {
-            staggerChildren: 0.025,
-            delayChildren: 0.02,
-        },
-    },
-}
-
-const dashboardItem = {
-    hidden: { opacity: 0, y: 8 },
-    show: {
-        opacity: 1,
-        y: 0,
-        transition: {
-            duration: 0.22,
-            ease: DASHBOARD_EASE,
-        },
-    },
-}
 
 function parsePlayers(value: string | undefined) {
     const match = value?.match(/(\d+)\s*\/\s*(\d+)/)
@@ -179,11 +154,9 @@ const ServerRow = memo(function ServerRow({ server, stats }: { server: ServerRec
                             {formatRam(Math.round(memUsed))} {processMemory != null ? "RSS" : "/ " + formatRam(memMax)}
                         </div>
                         {heapMemory != null && <div className="mt-1.5 h-1 w-full max-w-[110px] overflow-hidden rounded-full bg-muted">
-                            <motion.div
-                                className="h-full w-full origin-left rounded-full bg-primary"
-                                initial={false}
-                                animate={{ scaleX: Math.max(0, Math.min(memPercent, 100)) / 100 }}
-                                transition={{ type: "spring", stiffness: 80, damping: 22 }}
+                            <div
+                                className="h-full w-full origin-left rounded-full bg-primary transition-transform duration-300 ease-out"
+                                style={{ transform: `scaleX(${Math.max(0, Math.min(memPercent, 100)) / 100})` }}
                             />
                         </div>}
                     </>
@@ -315,13 +288,10 @@ export function DashboardPage() {
 
     if (servers.length === 0) {
         return (
-            <motion.div
+            <div
                 className="mx-auto grid min-h-[calc(100vh-60px)] w-full max-w-[980px] items-center gap-8 px-8 pb-12 lg:grid-cols-[1.05fr_0.95fr]"
-                variants={dashboardSequence}
-                initial="hidden"
-                animate="show"
             >
-                <motion.div variants={dashboardItem}>
+                <div>
                     <div className="grid h-16 w-16 place-items-center rounded-2xl border border-primary/15 bg-gradient-to-br from-primary/15 to-card shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
                         <img src={catalystIcon} alt="Catalyst" className="h-10 w-10 object-contain" />
                     </div>
@@ -332,8 +302,8 @@ export function DashboardPage() {
                         <Button onClick={() => navigate("/servers?create=true")}><Plus className="h-4 w-4" />Create server</Button>
                         <Button variant="outline" onClick={() => navigate("/servers")}><Server className="h-4 w-4" />Import existing</Button>
                     </div>
-                </motion.div>
-                <motion.div variants={dashboardItem} className="rounded-3xl border border-border bg-card p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_50px_rgba(0,0,0,0.10)]">
+                </div>
+                <div className="rounded-3xl border border-border bg-card p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_50px_rgba(0,0,0,0.10)]">
                     <div className="px-3 pb-3 pt-2">
                         <p className="text-[12px] font-semibold text-foreground">Getting started</p>
                         <p className="mt-1 text-[11.5px] text-muted-foreground">Three steps from empty workspace to online server.</p>
@@ -342,29 +312,25 @@ export function DashboardPage() {
                         { icon: Server, step: "01", title: "Choose your runtime", detail: "Paper, Purpur, Fabric or Vanilla" },
                         { icon: Square, step: "02", title: "Review resources", detail: "Set memory and optional analytics" },
                         { icon: Play, step: "03", title: "Start and monitor", detail: "Console, players and health in one place" },
-                    ].map((item, index) => (
-                        <motion.div key={item.step} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.12 + index * 0.06 }} className="flex items-center gap-3 border-t border-border px-3 py-4">
+                    ].map(item => (
+                        <div key={item.step} className="flex items-center gap-3 border-t border-border px-3 py-4">
                             <div className="grid h-9 w-9 place-items-center rounded-xl border border-primary/15 bg-primary/10 text-primary"><item.icon className="h-4 w-4" /></div>
                             <div className="min-w-0 flex-1"><p className="text-[12.5px] font-medium text-foreground">{item.title}</p><p className="mt-0.5 text-[11px] text-muted-foreground">{item.detail}</p></div>
                             <span className="font-data text-[10.5px] text-muted-foreground">{item.step}</span>
-                        </motion.div>
+                        </div>
                     ))}
-                </motion.div>
-            </motion.div>
+                </div>
+            </div>
         )
     }
 
     return (
-        <motion.div
+        <div
             className="mx-auto w-full max-w-[1240px] px-8 pb-10 pt-8"
-            variants={dashboardSequence}
-            initial="hidden"
-            animate="show"
         >
             {/* Hero row — greeting left, big live numbers right */}
-            <motion.div
+            <div
                 className="flex flex-wrap items-end justify-between gap-x-10 gap-y-6"
-                variants={dashboardItem}
             >
                 <div>
                     <h1 className="text-[34px] font-medium leading-none tracking-tight text-foreground">Dashboard</h1>
@@ -375,36 +341,34 @@ export function DashboardPage() {
                     </p>
                 </div>
 
-                <motion.div className="flex flex-wrap items-end gap-x-10 gap-y-4" variants={dashboardSequence}>
-                    <motion.div variants={dashboardItem}>
+                <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
+                    <div>
                         <HeroStat label="Servers" value={servers.length} />
-                    </motion.div>
-                    <motion.div variants={dashboardItem}>
+                    </div>
+                    <div>
                         <HeroStat label="Running" value={runningServers.length} active={runningServers.length > 0} />
-                    </motion.div>
-                    <motion.div variants={dashboardItem}>
+                    </div>
+                    <div>
                         <HeroStat label="Game server players" value={totalPlayers} active={totalPlayers > 0} />
-                    </motion.div>
-                    <motion.div variants={dashboardItem}>
+                    </div>
+                    <div>
                         <HeroStat
                             label={memTotals.measured < runningServers.length ? "Process RAM (partial)" : "Process RAM"}
                             value={memTotals.used}
                             format={(v) => runningServers.length > 0 && memTotals.measured === 0 ? "—" : formatRam(Math.round(v))}
                             active={memTotals.used > 0}
                         />
-                    </motion.div>
-                </motion.div>
-            </motion.div>
+                    </div>
+                </div>
+            </div>
 
             {/* Bento grid */}
-            <motion.div
+            <div
                 className="mt-8 grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]"
-                variants={dashboardSequence}
             >
                 {/* Servers — wide card */}
-                <motion.section
+                <section
                     className="overflow-hidden rounded-2xl border border-border bg-card shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                    variants={dashboardItem}
                 >
                     <div className="flex items-center justify-between px-6 pb-2 pt-6">
                         <h2 className="text-[16px] font-medium text-foreground">Servers</h2>
@@ -430,14 +394,13 @@ export function DashboardPage() {
                             <ServerRow key={server.id} server={server} stats={stats[server.id]} />
                         ))}
                     </div>
-                </motion.section>
+                </section>
 
                 {/* Right column */}
-                <motion.div className="flex flex-col gap-5" variants={dashboardSequence}>
+                <div className="flex flex-col gap-5">
                     {/* Live performance gauge */}
-                    <motion.section
+                    <section
                         className="rounded-2xl border border-border bg-card px-6 pb-5 pt-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                        variants={dashboardItem}
                     >
                         <h2 className="text-[16px] font-medium text-foreground">Live performance</h2>
                         <div className="mt-1 flex justify-center">
@@ -455,10 +418,10 @@ export function DashboardPage() {
                                 {avgTps != null ? avgTps.toFixed(1) : "—"}
                             </span>
                         </div>
-                    </motion.section>
+                    </section>
 
                     {/* Action pair — one lime, one violet */}
-                    <motion.div className="grid grid-cols-2 gap-4" variants={dashboardItem}>
+                    <div className="grid grid-cols-2 gap-4">
                         <button
                             type="button"
                             onClick={() => navigate("/servers?create=true")}
@@ -487,20 +450,19 @@ export function DashboardPage() {
                                 analytics
                             </span>
                         </button>
-                    </motion.div>
+                    </div>
 
                     {/* Activity */}
-                    <motion.section
+                    <section
                         className="rounded-2xl border border-border bg-card px-5 py-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                        variants={dashboardItem}
                     >
                         <h2 className="px-1 text-[16px] font-medium text-foreground">Activity</h2>
                         <div className="mt-2">
                             <ActivityFeed events={events} />
                         </div>
-                    </motion.section>
-                </motion.div>
-            </motion.div>
-        </motion.div>
+                    </section>
+                </div>
+            </div>
+        </div>
     )
 }

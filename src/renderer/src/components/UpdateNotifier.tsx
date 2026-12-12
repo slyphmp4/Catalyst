@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -9,51 +9,10 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import type { ChangelogEntry } from "@shared/types";
+import type { UpdateCheckResult } from "@shared/types";
 
-export function UpdateNotifier() {
-    const [open, setOpen] = useState(false);
-    const [updateInfo, setUpdateInfo] = useState<{
-        latestVersion: string;
-        currentVersion: string;
-        releaseUrl: string;
-        releaseName?: string;
-        publishedAt?: string;
-        releaseNotes?: string;
-        changelog?: ChangelogEntry[];
-    } | null>(null);
-
-    useEffect(() => {
-        if (!window.context?.checkForUpdates) return;
-
-        let cancelled = false;
-
-        const delayTimer = setTimeout(async () => {
-            try {
-                const result = await window.context.checkForUpdates();
-                if (cancelled) return;
-                if (result.updateAvailable) {
-                    setUpdateInfo({
-                        latestVersion: result.latestVersion,
-                        currentVersion: result.currentVersion,
-                        releaseUrl: result.releaseUrl,
-                        releaseName: result.releaseName,
-                        publishedAt: result.publishedAt,
-                        releaseNotes: result.releaseNotes,
-                        changelog: result.changelog,
-                    });
-                    setOpen(true);
-                }
-            } catch (err) {
-                console.error("Failed to check for updates:", err);
-            }
-        }, 6000);
-
-        return () => {
-            cancelled = true;
-            clearTimeout(delayTimer);
-        };
-    }, []);
+export function UpdateNotifier({ updateInfo }: { updateInfo: UpdateCheckResult }) {
+    const [open, setOpen] = useState(true);
 
     const handleUpdate = () => {
         if (updateInfo?.releaseUrl && window.context?.openExternal) {
@@ -61,8 +20,6 @@ export function UpdateNotifier() {
         }
         setOpen(false);
     };
-
-    if (!updateInfo) return null;
 
     return (
         <AlertDialog open={open} onOpenChange={setOpen}>

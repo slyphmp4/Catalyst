@@ -1,7 +1,7 @@
 import { Component, type ReactNode, useState, useEffect, Suspense, lazy } from 'react';
 import { createHashRouter, RouterProvider } from "react-router-dom";
 import { SpinnerButton } from "@/components/SpinnerButton";
-import { TitleBar } from "@/components/TitleBar";
+import type { UpdateCheckResult } from "@shared/types";
 import { DashboardLayout } from "@/layouts/DashboardLayout";
 import { ErrorPage } from "@/components/ErrorPage";
 import catalystLogo from "@/assets/catalystwithlogotransparent.png";
@@ -101,87 +101,61 @@ const router = createHashRouter([
     },
 ]);
 
-// Minimum splash display time (ms) to avoid jarring flash
-const MIN_SPLASH_MS = 650;
-
-const App = () => {
-    const [showSpinner, setShowSpinner] = useState(false);
-    const [showTitleBar, setShowTitleBar] = useState(false);
-    const [isMaximized, setIsMaximized] = useState(false);
-    const [showDashboard, setShowDashboard] = useState(false);
-
+function PendingUpdate() {
+    const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
     useEffect(() => {
-        let disposed = false;
-        let resolved = false;
-
-        window.context?.setAlwaysOnTop?.(true);
-
-        const showSpinnerTimer = setTimeout(() => {
-            if (!disposed) setShowSpinner(true);
-        }, 300);
-        const startTime = Date.now();
-
-        const transitionToDashboard = () => {
-            if (disposed) return;
-            setShowDashboard(true);
-            setShowTitleBar(true);
-            window.context?.setAlwaysOnTop?.(false);
-        };
-
-        const onReady = () => {
-            if (disposed || resolved) return;
-            resolved = true;
-            const elapsed = Date.now() - startTime;
-            const remaining = Math.max(0, MIN_SPLASH_MS - elapsed);
-            clearTimeout(readyTimer);
-            readyTimer = setTimeout(transitionToDashboard, remaining);
-        };
-
-        // Install the fallback before attaching asynchronous readiness callbacks.
-        let readyTimer = setTimeout(onReady, 2500);
-        window.context?.appReady?.()
-            .then(onReady, onReady);
-
-        const unsubscribe = window.context?.onResizeStep?.(() => {
-            if (!disposed) window.dispatchEvent(new Event("resize"));
-        });
-
-        let receivedWindowState = false;
-        const unsubscribeWindowState = window.context?.onWindowStateChanged?.(state => {
-            if (disposed) return;
-            receivedWindowState = true;
-            setIsMaximized(state.isMaximized);
-        });
-        window.context?.getWindowState?.().then(state => {
-            if (!disposed && !receivedWindowState) setIsMaximized(state.isMaximized);
-        }).catch(() => { /* Keep the default until a window-state event arrives. */ });
-
+        if (!window.context?.checkForUpdates) return;
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            try {
+                const result = await window.context.checkForUpdates();
+                if (!cancelled && result.updateAvailable) setUpdate(result);
+            } catch (error) {
+                console.error("Failed to check for updates", error);
+            }
+        }, 6000);
         return () => {
-            disposed = true;
-            clearTimeout(showSpinnerTimer);
-            clearTimeout(readyTimer);
-            unsubscribe?.();
-            unsubscribeWindowState?.();
+            cancelled = true;
+            clearTimeout(timer);
         };
     }, []);
 
-    // Resize only after the dashboard has committed; cleanup covers StrictMode and unmounts.
+    return update ? <Suspense fallback={null}><UpdateNotifier updateInfo={update} /></Suspense> : null;
+}
+
+const App = () => {
+    const [showSpinner, setShowSpinner] = useState(false);
+    const [showDashboard, setShowDashboard] = useState(false);
+
     useEffect(() => {
-        if (!showDashboard) return;
-        const timer = setTimeout(() => {
-            window.context?.resizeWindow?.();
-        }, 200);
-        return () => clearTimeout(timer);
-    }, [showDashboard]);
+        let finished = false;
+        const spinner = setTimeout(() => setShowSpinner(true), 300);
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(spinner);
+            clearTimeout(fallback);
+            setShowDashboard(true);
+        };
+        const fallback = setTimeout(finish, 2500);
+        if (!location.hash || location.hash === "#/") {
+            // The route's error boundary handles a failed import when mounted.
+            void loadDashboardPage().catch(() => undefined);
+        }
+        const ready = window.context?.appReady?.();
+        if (ready) void ready.then(finish, finish);
+        else finish();
+
+        return () => {
+            finished = true;
+            clearTimeout(spinner);
+            clearTimeout(fallback);
+        };
+    }, []);
 
     return (
         <div className="relative w-full h-full min-h-screen bg-background text-foreground" style={{ borderRadius: '12px', overflow: 'auto' }}>
-            {showTitleBar && !showDashboard && <TitleBar isMaximized={isMaximized} />}
-            {!showDashboard && (
-                <>
-                    <SplashScreen showSpinner={showSpinner} />
-                </>
-            )}
+            {!showDashboard && <SplashScreen showSpinner={showSpinner} />}
 
             {showDashboard && (
                 <div
@@ -189,9 +163,7 @@ const App = () => {
                 >
                     <DashboardErrorBoundary>
                         <RouterProvider router={router} />
-                        <Suspense fallback={null}>
-                            <UpdateNotifier />
-                        </Suspense>
+                        <PendingUpdate />
                     </DashboardErrorBoundary>
                 </div>
             )}

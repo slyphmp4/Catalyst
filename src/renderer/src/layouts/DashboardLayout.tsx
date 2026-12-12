@@ -4,6 +4,7 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { AnimatedOutlet } from "@/components/AnimatedOutlet"
 import { startServerSync } from "@/stores/serverStore"
 import { Bot } from "lucide-react"
+import type { PublicAiAssistantSettings } from "@shared/types"
 
 const dragRegion = { WebkitAppRegion: "drag" } as React.CSSProperties
 const noDragRegion = { WebkitAppRegion: "no-drag" } as React.CSSProperties
@@ -15,17 +16,34 @@ export function DashboardLayout() {
     const [isMaximized, setIsMaximized] = useState(false)
     const [mountCommandPalette, setMountCommandPalette] = useState(false)
     const [assistantOpen, setAssistantOpen] = useState(false)
+    const [assistantMounted, setAssistantMounted] = useState(false)
+    const [onboarding, setOnboarding] = useState<PublicAiAssistantSettings | null>(null)
+    const openAssistant = useCallback(() => {
+        setAssistantMounted(true)
+        setAssistantOpen(true)
+    }, [])
 
     useEffect(() => {
         startServerSync()
 
+        let disposed = false
+        let receivedState = false
+        const unsubscribe = window.context?.onWindowStateChanged?.((state) => {
+            receivedState = true
+            setIsMaximized(state.isMaximized)
+        })
         window.context?.getWindowState?.().then((state) => {
-            setIsMaximized(state.isMaximized)
-        })
+            if (!disposed && !receivedState) setIsMaximized(state.isMaximized)
+        }).catch(() => { /* Wait for the next window event. */ })
 
-        return window.context?.onWindowStateChanged?.((state) => {
-            setIsMaximized(state.isMaximized)
-        })
+        window.context?.getAiAssistantSettings?.().then((settings) => {
+            if (!disposed && !settings.onboardingCompleted) setOnboarding(settings)
+        }).catch(error => console.error("Could not load assistant preferences", error))
+
+        return () => {
+            disposed = true
+            unsubscribe?.()
+        }
     }, [])
 
     useEffect(() => {
@@ -47,10 +65,9 @@ export function DashboardLayout() {
     }, [mountCommandPalette])
 
     useEffect(() => {
-        const openAssistant = () => setAssistantOpen(true)
         window.addEventListener("catalyst:ai-assistant", openAssistant)
         return () => window.removeEventListener("catalyst:ai-assistant", openAssistant)
-    }, [])
+    }, [openAssistant])
 
     const handleControl = useCallback((action: "minimize" | "toggle-maximize" | "close") => {
         window.context?.windowControl?.(action)
@@ -62,7 +79,7 @@ export function DashboardLayout() {
 
             <div className="flex h-screen min-w-0 flex-1 flex-col">
                 <header
-                    className="flex h-[60px] shrink-0 items-center justify-end border-b border-border pl-8 pr-4 pt-2"
+                    className="flex h-[60px] shrink-0 items-center justify-end border-b border-border pl-8 pr-4"
                     style={dragRegion}
                 >
                     <div className="flex items-center gap-1" style={noDragRegion}>
@@ -73,7 +90,7 @@ export function DashboardLayout() {
                             }`}
                             aria-label={assistantOpen ? "Close AI Assistant" : "Open AI Assistant"}
                             title={assistantOpen ? "Close AI Assistant" : "Open AI Assistant"}
-                            onClick={() => setAssistantOpen((value) => !value)}
+                            onClick={assistantOpen ? () => setAssistantOpen(false) : openAssistant}
                         >
                             <Bot className="h-4 w-4" />
                             AI
@@ -117,8 +134,8 @@ export function DashboardLayout() {
             )}
 
             <Suspense fallback={null}>
-                <AiAssistantPanel open={assistantOpen} onOpenChange={setAssistantOpen} />
-                <AiAssistantOnboarding onOpenAssistant={() => setAssistantOpen(true)} />
+                {assistantMounted && <AiAssistantPanel open={assistantOpen} onOpenChange={setAssistantOpen} />}
+                {onboarding && <AiAssistantOnboarding settings={onboarding} onOpenAssistant={openAssistant} />}
             </Suspense>
         </div>
     )

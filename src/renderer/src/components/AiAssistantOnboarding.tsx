@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { Bot, Check, KeyRound, ShieldCheck, Sparkles } from "lucide-react";
 import type { AiAssistantProvider, PublicAiAssistantSettings } from "@shared/types";
@@ -26,42 +26,20 @@ import {
 } from "@/utils/ai-assistant";
 
 type AiAssistantOnboardingProps = {
+  settings: PublicAiAssistantSettings;
   onOpenAssistant: () => void;
 };
 
-export function AiAssistantOnboarding({ onOpenAssistant }: AiAssistantOnboardingProps) {
-  const [settings, setSettings] = useState<PublicAiAssistantSettings | null>(null);
-  const [open, setOpen] = useState(false);
-  const [provider, setProvider] = useState<AiAssistantProvider>("openai");
-  const [model, setModel] = useState("gpt-4o-mini");
-  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
+export function AiAssistantOnboarding({ settings, onOpenAssistant }: AiAssistantOnboardingProps) {
+  const [open, setOpen] = useState(true);
+  const [provider, setProvider] = useState<AiAssistantProvider>(settings.provider);
+  const [model, setModel] = useState(settings.model);
+  const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const providerOption = useMemo(() => getAiProviderOption(provider), [provider]);
-
-  useEffect(() => {
-    if (!window.context?.getAiAssistantSettings) return;
-
-    let mounted = true;
-    window.context
-      .getAiAssistantSettings()
-      .then((loaded) => {
-        if (!mounted) return;
-        setSettings(loaded);
-        setProvider(loaded.provider);
-        setModel(loaded.model);
-        setBaseUrl(loaded.baseUrl);
-        setOpen(!loaded.onboardingCompleted);
-      })
-      .catch((loadError) => {
-        console.error("Failed to load AI assistant settings:", loadError);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
 
   const handleProviderChange = (value: string) => {
     const nextProvider = value as AiAssistantProvider;
