@@ -20,6 +20,19 @@ jobs:
         run: npm ci
       - name: Identify the local font package
         run: |
-          npm view @fontsource-variable/inter@latest version dist.tarball dist.integrity license --json
+          npm pack @fontsource-variable/inter@5.3.2 --dry-run 2>&1 | grep -E 'LICENSE|index.css|.woff2' | head -15
       - run: npm run build
-      - run: xvfb-run -a node scripts/profile-desktop.cjs
+      - run: node -e "require('electron')"
+      - name: Measure offline app in fresh profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Configure Electron's bundled sandbox on the disposable hosted runner.
+          # Do not bypass sandboxing with --no-sandbox.
+          test "${{ runner.environment }}" = "github-hosted"
+          sandbox="node_modules/electron/dist/chrome-sandbox"
+          test -f "$sandbox" && test ! -L "$sandbox"
+          sudo chown root:root "$sandbox"
+          sudo chmod 4755 "$sandbox"
+          test "$(stat -c '%u:%g:%a' "$sandbox")" = "0:0:4755"
+          xvfb-run -a node scripts/profile-desktop.cjs
