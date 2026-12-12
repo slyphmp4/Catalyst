@@ -1,8 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
-import { Dialog, DialogContent } from './ui/dialog'
-import { DialogTitle } from '@radix-ui/react-dialog'
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/dialog'
 import { useServerStore } from '../stores/serverStore'
 import { Search, Play, Square, RotateCw, Settings, LayoutGrid, Server, Activity, Plus, Bot } from 'lucide-react'
 
@@ -201,19 +200,21 @@ export function CommandPalette({ initialOpen = false }: { initialOpen?: boolean 
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="overflow-hidden p-0 shadow-lg top-[30%] translate-y-0">
+      <DialogContent className="gap-0 overflow-hidden p-0 shadow-lg [&>button]:right-3 [&>button]:top-2.5">
         <DialogTitle className="sr-only">Command palette</DialogTitle>
+        <DialogDescription className="sr-only">Search servers and actions, or navigate to another page.</DialogDescription>
         <Command shouldFilter={false} className="[&_[cmdk-input-wrapper]_svg]:hidden [&_[cmdk-input]]:border-0 [&_[cmdk-input]]:focus-visible:ring-0">
-          <div className="flex items-center border-b px-3">
-            <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
+          <div className="flex h-[52px] shrink-0 items-center gap-3 border-b pl-4 pr-14">
+            <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <CommandInput
               placeholder="Search servers, actions, or navigate..."
               value={search}
               onValueChange={setSearch}
-              className="flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label="Search servers and actions"
+              className="h-11 min-w-0 border-0 p-0 leading-5"
             />
           </div>
-          <CommandList className="max-h-[320px] overflow-y-auto p-1">
+          <CommandList className="max-h-[min(320px,calc(100dvh_-_132px))] min-h-0 overflow-y-auto p-1.5">
             <CommandEmpty className="py-6 text-center text-sm text-muted-foreground">
               No results found.
             </CommandEmpty>
@@ -224,18 +225,18 @@ export function CommandPalette({ initialOpen = false }: { initialOpen?: boolean 
                     key={action.id}
                     value={action.id}
                     onSelect={action.action}
-                    className="cursor-pointer rounded-lg"
+                    className="cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 leading-5"
                   >
-                    <div className="mr-2 flex h-4 w-4 items-center justify-center text-muted-foreground">
+                    <div className="flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">
                       {action.icon}
                     </div>
-                    <span className="flex-1">{action.label}</span>
+                    <span className="min-w-0 flex-1 truncate" title={action.label}>{action.label}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>
             ))}
           </CommandList>
-          <div className="border-t px-3 py-2 text-xs text-muted-foreground">
+          <div className="shrink-0 border-t px-4 py-2.5 text-xs leading-5 text-muted-foreground">
             <p>
               <kbd className="font-data rounded border bg-muted px-1">Ctrl</kbd>
               <span className="mx-1">+</span>

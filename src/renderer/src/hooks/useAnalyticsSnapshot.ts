@@ -3,6 +3,23 @@ import type { AnalyticsSnapshot } from "@shared/types"
 
 const POLL_INTERVAL = 30_000
 
+function pollWhileVisible(read: () => Promise<void>) {
+    let timer: number | undefined
+    const sync = () => {
+        window.clearInterval(timer)
+        if (!document.hidden) {
+            void read()
+            timer = window.setInterval(read, POLL_INTERVAL)
+        }
+    }
+    document.addEventListener("visibilitychange", sync)
+    sync()
+    return () => {
+        document.removeEventListener("visibilitychange", sync)
+        window.clearInterval(timer)
+    }
+}
+
 // The parent keys the tab by server. Each mounted tab owns one revision and one poll.
 export function useAnalyticsSnapshot(serverId: string) {
     const [data, setData] = useState<AnalyticsSnapshot | null>(null)
@@ -15,7 +32,6 @@ export function useAnalyticsSnapshot(serverId: string) {
         let reading = false
         let revision: string | undefined
         let lastSignal = 0
-        let timer: number | undefined
 
         const read = async () => {
             if (document.hidden || cancelled || reading) return
@@ -47,20 +63,13 @@ export function useAnalyticsSnapshot(serverId: string) {
                 }
             } finally {
                 reading = false
-                if (!cancelled && !document.hidden) timer = window.setTimeout(read, POLL_INTERVAL)
             }
         }
 
-        const onVisibility = () => {
-            window.clearTimeout(timer)
-            if (!document.hidden) void read()
-        }
-        document.addEventListener("visibilitychange", onVisibility)
-        void read()
+        const stopPolling = pollWhileVisible(read)
         return () => {
             cancelled = true
-            window.clearTimeout(timer)
-            document.removeEventListener("visibilitychange", onVisibility)
+            stopPolling()
         }
     }, [serverId, attempt])
 

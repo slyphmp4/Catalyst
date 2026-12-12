@@ -64,7 +64,7 @@ export function AiAssistantOnboarding({ settings, onOpenAssistant }: AiAssistant
   };
 
   const enableAssistant = async () => {
-    if (providerOption.requiresApiKey && !apiKey.trim() && !settings?.hasApiKey) {
+    if (providerOption.requiresApiKey && !apiKey.trim() && !settings.hasApiKey) {
       setError("Enter an API key for this provider, or choose a local/custom provider.");
       return;
     }
@@ -116,30 +116,30 @@ export function AiAssistantOnboarding({ settings, onOpenAssistant }: AiAssistant
           <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08, duration: 0.42, ease: [0.16, 1, 0.3, 1] }} className="flex min-w-0 flex-col p-7 md:p-8">
             <DialogHeader>
               <div className="flex items-center gap-3">
-                <div className="grid h-10 w-10 place-items-center rounded-xl border border-primary/20 bg-primary/10 text-primary"><Bot className="h-5 w-5" /></div>
-                <div><DialogTitle>Connect the AI assistant</DialogTitle><DialogDescription className="mt-1">You can change or disable this later in Settings.</DialogDescription></div>
+                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary/10 text-primary"><Bot className="h-5 w-5" /></div>
+                <div className="min-w-0"><DialogTitle>Connect the AI assistant</DialogTitle><DialogDescription className="mt-1">You can change or disable this later in Settings.</DialogDescription></div>
               </div>
             </DialogHeader>
             <div className="mt-7 grid gap-5">
               <div className="grid gap-2">
-                <label className="text-[12.5px] font-medium text-foreground">Provider</label>
+                <label htmlFor="setup-provider" className="text-[13px] font-medium leading-5 text-foreground">Provider</label>
                 <Select value={provider} onValueChange={handleProviderChange}>
-                  <SelectTrigger className="h-11"><SelectValue placeholder="Choose provider" /></SelectTrigger>
+                  <SelectTrigger id="setup-provider" className="h-11"><SelectValue placeholder="Choose provider" /></SelectTrigger>
                   <SelectContent>{AI_PROVIDER_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-2"><label className="text-[12.5px] font-medium text-foreground">Model</label><Input className="h-11" value={model} onChange={(event) => setModel(event.target.value)} /></div>
-                <div className="grid gap-2"><label className="text-[12.5px] font-medium text-foreground">Base URL</label><Input className="h-11" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} /></div>
+                <div className="grid gap-2"><label htmlFor="setup-model" className="text-[13px] font-medium leading-5 text-foreground">Model</label><Input id="setup-model" className="h-11" value={model} onChange={(event) => setModel(event.target.value)} /></div>
+                <div className="grid gap-2"><label htmlFor="setup-url" className="text-[13px] font-medium leading-5 text-foreground">Base URL</label><Input id="setup-url" className="h-11" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} /></div>
               </div>
               <div className="grid gap-2">
-                <label className="flex items-center gap-2 text-[12.5px] font-medium text-foreground"><KeyRound className="h-3.5 w-3.5 text-muted-foreground" />API key</label>
-                <Input className="h-11" type="password" value={apiKey} placeholder={settings?.hasApiKey ? settings.censoredApiKey || "Saved key" : "Paste provider key"} onChange={(event) => setApiKey(event.target.value)} />
+                <label htmlFor="setup-key" className="flex items-center gap-2 text-[13px] font-medium leading-5 text-foreground"><KeyRound className="h-3.5 w-3.5 text-muted-foreground" />API key</label>
+                <Input id="setup-key" className="h-11" type="password" value={apiKey} placeholder={settings.hasApiKey ? settings.censoredApiKey || "Saved key" : "Paste provider key"} onChange={(event) => setApiKey(event.target.value)} />
                 <p className="text-[11.5px] leading-relaxed text-muted-foreground">Leave empty for local providers that do not require authentication.</p>
               </div>
               <div className="rounded-2xl border border-primary/15 bg-primary/[0.06] p-4">
                 <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground"><Check className="h-4 w-4 text-primary" />Ready for review</div>
-                <p className="mt-1.5 pl-6 text-[11.5px] leading-relaxed text-muted-foreground">Catalyst will always show the proposed server change before it is applied.</p>
+                <p className="mt-1 pl-6 text-xs leading-[18px] text-muted-foreground">Catalyst will always show the proposed server change before it is applied.</p>
               </div>
               {error && <motion.p initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} className="text-[12.5px] text-destructive">{error}</motion.p>}
             </div>

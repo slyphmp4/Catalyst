@@ -33,6 +33,7 @@ import {
     Dialog,
     DialogContent,
     DialogHeader,
+    DialogFooter,
     DialogTitle,
     DialogDescription,
 } from "@/components/ui/dialog"
@@ -856,7 +857,7 @@ export function ServerDetailPage() {
             <section className="flex flex-1 flex-col items-center justify-center gap-4">
                 <p className="text-muted-foreground">Server not found</p>
                 <Button variant="ghost" onClick={() => navigate("/servers")}>
-                    <ArrowLeft className="h-4 w-4 mr-2" />
+                    <ArrowLeft className="h-4 w-4" />
                     Back to servers
                 </Button>
             </section>
@@ -2022,32 +2023,32 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 {isOnline ? (
                                     <>
                                         <Button variant="outline" size="sm" onClick={handleRestart} disabled={restarting}>
-                                            {restarting ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
+                                            {restarting ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
                                             {restarting ? "Restarting..." : "Restart"}
                                         </Button>
                                         <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
-                                            {stopping ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 mr-1.5" />}
+                                            {stopping ? <Spinner className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                                             {stopping ? "Stopping..." : "Stop"}
                                         </Button>
                                     </>
                                 ) : isStarting ? (
                                     <>
                                         <Button variant="outline" size="sm" disabled>
-                                            <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                            <Spinner className="h-3.5 w-3.5" />
                                             Starting...
                                         </Button>
                                         <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
-                                            <Square className="h-3.5 w-3.5 mr-1.5" /> Stop startup
+                                            <Square className="h-3.5 w-3.5" /> Stop startup
                                         </Button>
                                     </>
                                 ) : isStopping ? (
                                     <Button variant="outline" size="sm" disabled>
-                                        <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                        <Spinner className="h-3.5 w-3.5" />
                                         Stopping...
                                     </Button>
                                 ) : (
                                     <Button className="bg-primary text-primary-foreground hover:bg-primary/90" size="sm" onClick={handleStart} disabled={starting || !canStart}>
-                                        {starting ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 mr-1.5" />}
+                                        {starting ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                                         {starting ? "Starting..." : "Start"}
                                     </Button>
                                 )}
@@ -2155,7 +2156,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     disabled={propsSaving}
                                 >
                                     {propsSaving ? (
-                                        <Spinner className="mr-2" />
+                                        <Spinner />
                                     ) : (
                                         <Save className="h-4 w-4 mr-1" />
                                     )}
@@ -2467,7 +2468,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             onClick={() => handleSearchModrinth()}
                                             disabled={modrinthLoading}
                                         >
-                                            {modrinthLoading ? <Spinner className="mr-2" /> : <Search className="h-4 w-4 mr-2" />}
+                                            {modrinthLoading ? <Spinner /> : <Search className="h-4 w-4" />}
                                             Search
                                         </Button>
                                     </div>
@@ -2654,7 +2655,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                                 </Button>
                                                             ) : modrinthInstalling[hit.projectId] ? (
                                                                 <Button size="sm" variant="outline" className="h-7 text-xs" disabled>
-                                                                    <Spinner className="mr-1.5 h-3 w-3" />
+                                                                    <Spinner className="h-3 w-3" />
                                                                     Downloading
                                                                 </Button>
                                                             ) : (
@@ -2668,7 +2669,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                                         handleOpenModrinthInstall(hit)
                                                                     }}
                                                                 >
-                                                                    <Download className="h-3.5 w-3.5 mr-1.5" />
+                                                                    <Download className="h-3.5 w-3.5" />
                                                                     Install
                                                                 </Button>
                                                             )}
@@ -2990,14 +2991,15 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 <DialogDescription>Enter a new name for the file.</DialogDescription>
                             </DialogHeader>
                             <Input 
-                                value={fileActionInput} 
+                                aria-label="File name"
+                                value={fileActionInput}
                                 onChange={(e) => setFileActionInput(e.target.value)} 
                                 className="border-border font-mono" 
                             />
-                            <div className="flex justify-end gap-2 mt-4">
+                            <DialogFooter>
                                 <Button variant="ghost" onClick={() => setFileRenameDialogOpen(false)}>Cancel</Button>
                                 <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("rename")}>Rename</Button>
-                            </div>
+                            </DialogFooter>
                         </DialogContent>
                     </Dialog>
 
@@ -3008,14 +3010,15 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 <DialogDescription>Enter a name for the copy.</DialogDescription>
                             </DialogHeader>
                             <Input 
-                                value={fileActionInput} 
+                                aria-label="File name"
+                                value={fileActionInput}
                                 onChange={(e) => setFileActionInput(e.target.value)} 
                                 className="border-border font-mono" 
                             />
-                            <div className="flex justify-end gap-2 mt-4">
+                            <DialogFooter>
                                 <Button variant="ghost" onClick={() => setFileDuplicateDialogOpen(false)}>Cancel</Button>
                                 <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("copy")}>Duplicate</Button>
-                            </div>
+                            </DialogFooter>
                         </DialogContent>
                     </Dialog>
 
@@ -3049,24 +3052,24 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 Enter a name for this backup.
                             </DialogDescription>
                         </DialogHeader>
-                        <div className="grid gap-4 py-4">
+                        <div className="grid gap-4">
                             <div className="grid gap-2">
-                                <label htmlFor="name" className="text-sm font-medium">Backup Name (Optional)</label>
+                                <label htmlFor="backup-name" className="text-sm font-medium leading-5">Backup name (optional)</label>
                                 <Input 
-                                    id="name" 
+                                    id="backup-name"
                                     value={newBackupName} 
                                     onChange={(e) => setNewBackupName(e.target.value)} 
                                     placeholder="e.g. Before Mod Update" 
                                 />
                             </div>
                         </div>
-                        <div className="flex justify-end gap-2">
+                        <DialogFooter>
                             <Button variant="ghost" onClick={() => setCreateBackupDialogOpen(false)}>Cancel</Button>
                             <Button onClick={handleCreateBackup} disabled={creatingBackup} className="bg-primary hover:bg-primary/90">
-                                {creatingBackup && <Spinner className="mr-2" />}
+                                {creatingBackup && <Spinner />}
                                 Create
                             </Button>
-                        </div>
+                        </DialogFooter>
                     </DialogContent>
                 </Dialog>
 
@@ -3132,7 +3135,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="flex-1 border-border hover:bg-muted/50"
                                             onClick={() => id && window.context.openServerFolder(id)}
                                         >
-                                            <FolderOpen className="h-4 w-4 mr-2" />
+                                            <FolderOpen className="h-4 w-4" />
                                             Folder
                                         </Button>
                                         <Button
@@ -3141,7 +3144,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="flex-1 border-border hover:bg-muted/50"
                                             onClick={() => handleLoadFiles(currentPath)}
                                         >
-                                            <RefreshCw className="h-4 w-4 mr-2" />
+                                            <RefreshCw className="h-4 w-4" />
                                             Refresh
                                         </Button>
                                     </div>
@@ -3232,7 +3235,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         disabled={settingsSaving}
                                     >
                                         {settingsSaving ? (
-                                            <Spinner className="mr-2" />
+                                            <Spinner />
                                         ) : (
                                             <Save className="h-4 w-4 mr-1" />
                                         )}
@@ -3301,7 +3304,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             disabled={settingsSaving}
                                             variant="outline"
                                         >
-                                            {settingsSaving ? <Spinner className="mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                                            {settingsSaving ? <Spinner /> : <Save className="h-4 w-4" />}
                                             Save Backup Config
                                         </Button>
                                     </div>
@@ -3365,7 +3368,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="h-12 w-full"
                                             onClick={() => setCreateBackupDialogOpen(true)}
                                         >
-                                            <Plus className="h-4 w-4 mr-2" />
+                                            <Plus className="h-4 w-4" />
                                             New Backup
                                         </Button>
                                     )}
@@ -3463,7 +3466,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     variant="destructive"
                                     onClick={() => setDeleteDialogOpen(true)}
                                 >
-                                    <Trash2 className="h-4 w-4 mr-2" />
+                                    <Trash2 className="h-4 w-4" />
                                     Delete Server
                                 </Button>
                             </CardContent>
@@ -3546,12 +3549,12 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="bg-primary/15 text-primary hover:bg-primary/15 cursor-default w-full"
                                             disabled
                                         >
-                                            <Check className="h-4 w-4 mr-2" />
+                                            <Check className="h-4 w-4" />
                                             Installed
                                         </Button>
                                     ) : modrinthInstalling[modrinthDetail.projectId] ? (
                                         <Button variant="outline" disabled className="w-full">
-                                            <Spinner className="mr-2 h-4 w-4" />
+                                            <Spinner className="h-4 w-4" />
                                             Downloading
                                         </Button>
                                     ) : (
@@ -3571,7 +3574,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                 })
                                             }
                                         >
-                                            <Download className="h-4 w-4 mr-2" />
+                                            <Download className="h-4 w-4" />
                                             Install
                                         </Button>
                                     )}
@@ -3583,7 +3586,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             window.context?.openExternal?.(url)
                                         }}
                                     >
-                                        <Link className="h-4 w-4 mr-2" />
+                                        <Link className="h-4 w-4" />
                                         View on Modrinth
                                     </Button>
                                 </div>
@@ -3848,9 +3851,9 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             }
                         >
                             {modrinthInstallTarget && modrinthInstalling[modrinthInstallTarget.projectId] ? (
-                                <Spinner className="mr-2 h-4 w-4" />
+                                <Spinner className="h-4 w-4" />
                             ) : (
-                                <Download className="mr-2 h-4 w-4" />
+                                <Download className="h-4 w-4" />
                             )}
                             {server.framework === "Fabric" ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>

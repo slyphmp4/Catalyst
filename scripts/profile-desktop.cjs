@@ -140,7 +140,10 @@ if (!process.versions.electron) {
     if (iteration === 0 && report.repeat.unchangedBytes) {
       // A settled graph must repaint when its pointer moves.
       const changed = await run(`(async () => {
-        const chart = document.querySelector('main svg[aria-label="Chart"]').parentElement;
+        // Metric tiles also have canvases, but deliberately disable pointer interaction.
+        const panel = Array.from(document.querySelectorAll('main h3'))
+          .find(node => node.textContent === 'Players over time').closest('section');
+        const chart = panel.querySelector('svg[aria-label="Chart"]').parentElement;
         chart.scrollIntoView({block: 'center', behavior: 'instant'});
         await new Promise(resolve => setTimeout(resolve, 1200));
         const canvas = chart.querySelector('canvas');
@@ -190,6 +193,32 @@ if (!process.versions.electron) {
       assert.deepEqual(layout, { font: true, fits: true });
       await run("document.querySelector('.save-notice button').click()");
       await until("!document.querySelector('.save-notice')");
+
+      window.unmaximize();
+      window.setContentSize(800, 500);
+      await run("location.hash = '#/'; void 0");
+      await until("document.querySelector('main [aria-label=\"Start Meadow\"]')");
+      await wait(350);
+      const aligned = await run(`(() => {
+        const button = document.querySelector('main [aria-label="Start Meadow"]');
+        const row = button.closest('[role=button]');
+        return row.scrollWidth <= row.clientWidth &&
+          button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+      })()`);
+      assert.equal(aligned, true, "Server controls were clipped");
+      await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))");
+      await until("document.querySelector('[role=dialog] [cmdk-input]')");
+      await wait(400);
+      const palette = await run(`(() => {
+        const dialog = document.querySelector('[role=dialog]');
+        const bounds = dialog.getBoundingClientRect();
+        const field = dialog.querySelector('[cmdk-input]').getBoundingClientRect();
+        const close = dialog.querySelector('button').getBoundingClientRect();
+        return bounds.top >= 12 && bounds.bottom <= innerHeight - 12 && field.right + 6 <= close.left &&
+          Math.abs(field.top + field.height / 2 - close.top - close.height / 2) <= 1;
+      })()`);
+      assert.equal(palette, true, "Command palette search and close button must align");
+      await capture("commands", "[role=dialog]");
     }
   }
 

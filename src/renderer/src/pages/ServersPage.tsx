@@ -691,8 +691,15 @@ export function ServersPage() {
                         return (
                             <div
                                 key={server.id}
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => navigate(`/servers/${server.id}`)}
-                                className={`group flex cursor-pointer items-center gap-4 px-5 py-4 transition-colors duration-200 hover:bg-muted/40 ${
+                                onKeyDown={(event) => {
+                                    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return
+                                    event.preventDefault()
+                                    navigate(`/servers/${server.id}`)
+                                }}
+                                className={`group flex cursor-pointer items-center gap-4 px-5 py-4 transition-colors duration-150 hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none ${
                                     index > 0 ? "border-t border-border" : ""
                                 }`}
                             >
@@ -718,6 +725,7 @@ export function ServersPage() {
                                         <Button
                                             variant="ghost"
                                             size="icon"
+                                            aria-label={`Manage ${server.name}`}
                                             className="h-8 w-8 text-muted-foreground"
                                             onClick={(e) => e.stopPropagation()}
                                         >
@@ -817,8 +825,9 @@ export function ServersPage() {
                             Enter a name for the imported server.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <div className="py-2">
+                    <div className="grid gap-2">
                         <Input
+                            aria-label="Server name"
                             value={importName}
                             onChange={(e) =>
                                 setImportName(e.target.value.replace(/[^a-zA-Z0-9 ]/g, ""))
@@ -827,7 +836,7 @@ export function ServersPage() {
                             disabled={isImporting}
                         />
                         {importError && (
-                            <p className="mt-2 text-sm text-destructive">{importError}</p>
+                            <p className="text-sm leading-[1.5] text-destructive [overflow-wrap:anywhere]" role="alert">{importError}</p>
                         )}
                     </div>
                     <AlertDialogFooter>
@@ -836,7 +845,7 @@ export function ServersPage() {
                             disabled={isImporting || !importName.trim()}
                             onClick={handleImportServer}
                         >
-                            {isImporting && <Spinner className="mr-2" />}
+                            {isImporting && <Spinner />}
                             {isImporting ? "Importing..." : "Import"}
                         </AlertDialogAction>
                     </AlertDialogFooter>
@@ -860,8 +869,9 @@ export function ServersPage() {
                             Enter a new name for "{renameTarget?.name}"
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <div className="py-2">
+                    <div className="grid gap-2">
                         <Input
+                            aria-label="Server name"
                             value={renameValue}
                             onChange={(e) =>
                                 setRenameValue(e.target.value.replace(/[^a-zA-Z0-9 ]/g, ""))
@@ -876,7 +886,7 @@ export function ServersPage() {
                             disabled={isRenaming || !renameValue.trim()}
                             onClick={handleRenameServer}
                         >
-                            {isRenaming && <Spinner className="mr-2" />}
+                            {isRenaming && <Spinner />}
                             {isRenaming ? "Renaming..." : "Rename"}
                         </AlertDialogAction>
                     </AlertDialogFooter>

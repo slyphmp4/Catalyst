@@ -4,6 +4,7 @@ import type { AnalyticsSnapshot, AnalyticsSnapshotResult, GetAnalyticsSnapshotFn
 import { bindCanvasFrames } from "../components/dither-kit/canvas-frames"
 import { SaveNotice } from "../components/ui/save-notice"
 import { useAnalyticsSnapshot } from "../hooks/useAnalyticsSnapshot"
+import { SettingsPage } from "../pages/SettingsPage"
 
 beforeEach(() => {
     vi.useFakeTimers()
@@ -124,4 +125,35 @@ test("late reads cannot replace data from a newly selected server", async () => 
     await act(async () => { rerender("new") })
     await act(async () => { finish({ success: false, error: "read-error" }) })
     expect(result.current.issue).toBe("no-data")
+})
+
+test("failed validation leaves the ngrok dialog open for correction and only a successful save closes it", async () => {
+    vi.useRealTimers()
+    const configure = vi.fn().mockResolvedValue({ success: true })
+    const validate = vi.fn().mockResolvedValueOnce({ valid: false, error: "Token rejected" })
+        .mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ valid: true })
+    vi.stubGlobal("context", {
+        isNgrokEnabled: async () => true,
+        getNgrokAuthtokenCensored: async () => null,
+        getAppPreferences: async () => ({ askBeforeClose: true }),
+        getAiAssistantSettings: async () => ({ enabled: false, provider: "openai", model: "", baseUrl: "" }),
+        validateNgrokAuthtoken: validate,
+        configureNgrokAuthtoken: configure,
+    })
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByText("Connectivity"))
+    fireEvent.click(screen.getByText("Change"))
+    const field = screen.getByLabelText("New ngrok authtoken")
+    fireEvent.change(field, { target: { value: "placeholder" } })
+    fireEvent.click(screen.getByText("Save token"))
+    expect((await screen.findByRole("alert")).textContent).toBe("Token rejected")
+    expect(screen.getByRole("alertdialog").contains(field)).toBe(true)
+    fireEvent.click(screen.getByText("Save token"))
+    expect(await screen.findByText(/Could not verify or save/)).toBeTruthy()
+    expect(configure).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: "corrected" } })
+    fireEvent.click(screen.getByText("Save token"))
+    expect(await screen.findByText("Authtoken saved")).toBeTruthy()
+    expect(configure).toHaveBeenCalledWith("corrected")
+    expect(screen.queryByRole("alertdialog")).toBeNull()
 })

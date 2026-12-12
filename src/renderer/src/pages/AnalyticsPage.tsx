@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
+import type { ServerRecord } from '@shared/types'
 // This route is already lazy. Avoid a second Suspense fallback before the first read.
 import { AnalyticsTab } from '@/components/DitherAnalyticsTab'
 import { Spinner } from '@/components/ui/spinner'
@@ -12,7 +13,7 @@ import {
 } from '@/components/ui/select'
 import { useServerStore } from '@/stores/serverStore'
 
-function defaultServer(servers: ReturnType<typeof useServerStore.getState>['servers']) {
+function defaultServer(servers: ServerRecord[]) {
   const enabled = servers.filter(server => server.analyticsEnabled &&
     (server.framework === 'Paper' || server.framework === 'Purpur'))
   return enabled.find(server => server.status === 'Online') ?? enabled[0]
@@ -29,6 +30,7 @@ export function AnalyticsPage() {
   useEffect(() => {
     if (selectedServer && selectedServer.id !== selectedId) setSelectedId(selectedServer.id)
   }, [selectedId, selectedServer])
+
   if (!loaded) {
     return (
       <div className="flex flex-1 items-center justify-center">

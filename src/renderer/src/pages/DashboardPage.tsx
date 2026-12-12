@@ -109,9 +109,11 @@ const ServerRow = memo(function ServerRow({ server, stats }: { server: ServerRec
             tabIndex={0}
             onClick={() => navigate(`/servers/${server.id}`)}
             onKeyDown={(e) => {
-                if (e.key === "Enter") navigate(`/servers/${server.id}`)
+                if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
+                e.preventDefault()
+                navigate(`/servers/${server.id}`)
             }}
-            className="group grid cursor-pointer grid-cols-[minmax(170px,1.4fr)_minmax(86px,0.7fr)_minmax(76px,0.55fr)_minmax(130px,1fr)_minmax(60px,0.45fr)_40px] items-center gap-3 border-t border-border px-6 py-4 text-left transition-colors duration-200 hover:bg-muted/40 focus-visible:outline-none focus-visible:bg-muted/40"
+            className="group grid cursor-pointer grid-cols-[minmax(0,1.5fr)_minmax(62px,0.7fr)_minmax(52px,0.6fr)_minmax(90px,1.1fr)_minmax(32px,0.4fr)_32px] items-center gap-2 border-t border-border px-4 py-4 text-left lg:gap-3 lg:px-6 transition-colors duration-200 hover:bg-muted/40 focus-visible:outline-none focus-visible:bg-muted/40"
         >
             <div className="flex min-w-0 items-center gap-3">
                 <span className={`status-dot ${
@@ -180,7 +182,7 @@ const ServerRow = memo(function ServerRow({ server, stats }: { server: ServerRec
                 onClick={handleToggle}
                 aria-label={online ? `Stop ${server.name}` : `Start ${server.name}`}
                 disabled={busy}
-                className={`grid h-8 w-8 place-items-center rounded-full border transition-all duration-200 ${
+                className={`grid h-8 w-8 place-items-center rounded-full border transition-colors duration-150 ${
                     online
                         ? "border-border text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
                         : busy
@@ -364,7 +366,7 @@ export function DashboardPage() {
 
             {/* Bento grid */}
             <div
-                className="mt-8 grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]"
+                className="mt-8 grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]"
             >
                 {/* Servers — wide card */}
                 <section
@@ -381,7 +383,7 @@ export function DashboardPage() {
                             <ChevronRight className="h-3.5 w-3.5" />
                         </button>
                     </div>
-                    <div className="grid grid-cols-[minmax(170px,1.4fr)_minmax(86px,0.7fr)_minmax(76px,0.55fr)_minmax(130px,1fr)_minmax(60px,0.45fr)_40px] gap-3 px-6 pb-3 pt-2 text-[11.5px] text-muted-foreground">
+                    <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(62px,0.7fr)_minmax(52px,0.6fr)_minmax(90px,1.1fr)_minmax(32px,0.4fr)_32px] gap-2 px-4 pb-3 pt-2 lg:gap-3 lg:px-6 text-[11.5px] text-muted-foreground">
                         <span>Server</span>
                         <span>Status</span>
                         <span>Players</span>
