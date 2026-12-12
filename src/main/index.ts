@@ -69,6 +69,7 @@ import {
   getBackupStatus,
   isBackupInProgress,
   getAnalyticsData,
+  getAnalyticsSnapshot,
   getSystemInfo,
   getAppPreferences,
   updateAppPreferences,
@@ -839,7 +840,10 @@ app.whenReady().then(() => {
     return removeNgrokAuthtoken();
   });
 
-  // Analytics IPC handler
+  handleTrusted("getAnalyticsSnapshot", (_event, serverId: string, knownRevision?: string) =>
+    getAnalyticsSnapshot(serverId, knownRevision)
+  );
+
   handleTrusted("getAnalyticsData", async (_event, serverId: string) => {
     return getAnalyticsData(serverId);
   });

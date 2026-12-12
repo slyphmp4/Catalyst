@@ -1822,7 +1822,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                 await refreshServers()
                 setNotice({
                     title: "Settings saved",
-                    description: isOnline ? "Restart the server to apply runtime changes." : "Runtime changes will apply on the next start.",
+                    description: isOnline ? "Restart the server to apply runtime changes." : "Changes apply on the next start.",
                     dismissLabel: "Dismiss saved settings message",
                 })
             } else {
@@ -3903,7 +3903,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Minecraft EULA</AlertDialogTitle>
                         <AlertDialogDescription className="text-muted-foreground">
-                            By starting this server, you agree to the{" "}
+                            You must accept the{" "}
                             <a
                                 href="https://aka.ms/MinecraftEULA"
                                 target="_blank"
@@ -3912,7 +3912,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             >
                                 Minecraft End User License Agreement
                             </a>
-                            . You must accept the EULA before the server can start.
+                            {" "}before starting this server.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

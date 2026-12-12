@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { motion } from 'motion/react'
 import { Activity } from 'lucide-react'
 import { AnalyticsTab } from '@/components/AnalyticsTab'
 import { Spinner } from '@/components/ui/spinner'
@@ -17,13 +16,16 @@ export function AnalyticsPage() {
   const loaded = useServerStore(state => state.loaded)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  // Default to the first running server, otherwise the first server
+  // Keep the user's choice across status changes, but recover from a deleted selection.
+  const selectedServer = servers.find(server => server.id === selectedId)
   useEffect(() => {
-    if (!selectedId && servers.length > 0) {
-      const running = servers.find((server) => server.status === 'Online')
-      setSelectedId((running ?? servers[0]).id)
-    }
-  }, [servers, selectedId])
+    if (selectedServer || !servers.length) return
+    const enabled = servers.filter(server => server.analyticsEnabled &&
+      (server.framework === 'Paper' || server.framework === 'Purpur'))
+    const preferred = enabled.find(server => server.status === 'Online') ?? enabled[0]
+      ?? servers.find(server => server.status === 'Online') ?? servers[0]
+    setSelectedId(preferred.id)
+  }, [servers, selectedServer])
 
   if (!loaded) {
     return (
@@ -49,13 +51,8 @@ export function AnalyticsPage() {
     )
   }
 
-  const selectedServer = servers.find((server) => server.id === selectedId)
-
   return (
-    <motion.div
-      initial={false}
-      className="mx-auto w-full max-w-[1200px] px-8 pb-10 pt-7"
-    >
+    <div className="mx-auto w-full max-w-[1200px] px-8 pb-10 pt-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight text-foreground">Analytics</h1>
@@ -82,7 +79,7 @@ export function AnalyticsPage() {
                             : 'status-dot-offline'
                     }`}
                   />
-                  {server.name}
+                  <span className="truncate">{server.name}</span>
                 </span>
               </SelectItem>
             ))}
@@ -95,6 +92,6 @@ export function AnalyticsPage() {
           <AnalyticsTab key={selectedServer.id} serverId={selectedServer.id} />
         ) : null}
       </div>
-    </motion.div>
+    </div>
   )
 }

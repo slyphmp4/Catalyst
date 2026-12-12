@@ -25,6 +25,7 @@ import {
   LogToMainFn,
   NgrokTunnelInfo,
   AnalyticsData,
+  AnalyticsSnapshotResult,
   AppPreferences,
   AiAssistantAction,
   AiAssistantChatRequest,
@@ -254,6 +255,8 @@ try {
       ipcRenderer.invoke("removeNgrokAuthtoken"),
 
     // Analytics
+    getAnalyticsSnapshot: (serverId: string, knownRevision?: string): Promise<AnalyticsSnapshotResult> =>
+      ipcRenderer.invoke("getAnalyticsSnapshot", serverId, knownRevision),
     getAnalyticsData: (serverId: string): Promise<{ success: boolean; data?: AnalyticsData; error?: string }> =>
       ipcRenderer.invoke("getAnalyticsData", serverId),
 

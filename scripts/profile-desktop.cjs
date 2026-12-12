@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const { setTimeout: wait } = require("node:timers/promises");
 
-function prepare(profile) {
+function prepare(profile, sampleCount) {
   const serverPath = path.join(profile, "servers", "sample");
   const directory = path.join(serverPath, "plugins", "CatalystAnalytics", "data");
   fs.mkdirSync(directory, { recursive: true });
@@ -19,7 +19,7 @@ function prepare(profile) {
   fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify([record]));
   fs.writeFileSync(path.join(profile, "ai_assistant_settings.json"), JSON.stringify({ onboardingCompleted: true }));
   fs.writeFileSync(path.join(serverPath, "server.properties"), "server-port=25568\n");
-  const samples = (map) => Array.from({ length: 7200 }, (_, i) => ({
+  const samples = (map) => Array.from({ length: sampleCount }, (_, i) => ({
     timestamp: new Date(Date.parse(timestamp) + i * 30000).toISOString(), ...map(i),
   }));
   const data = {
@@ -44,10 +44,10 @@ function prepare(profile) {
 
 if (!process.versions.electron) {
   const electron = require("electron");
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 6; i++) {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-profile-"));
     try {
-      prepare(profile);
+      prepare(profile, i < 3 ? 7200 : 100);
       const child = spawnSync(electron, [__filename, profile, String(i)], { stdio: "inherit", timeout: 60000 });
       if (child.status !== 0) throw child.error || new Error("Desktop profiling failed: " + child.status);
     } finally {
@@ -61,7 +61,7 @@ if (!process.versions.electron) {
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
   delete process.env.ELECTRON_RENDERER_URL;
-  const report = { iteration };
+  const report = { iteration, samples: iteration < 3 ? 7200 : 100 };
   const elapsed = () => Math.round(process.uptime() * 1000);
 
   async function measure(window) {
@@ -109,10 +109,29 @@ if (!process.versions.electron) {
       const result = await read('sample');
       const ms = Math.round(performance.now() - start);
       if (!result.success) throw new Error('Failure during repeat analytics read');
-      return { ms, bytes: new TextEncoder().encode(JSON.stringify(result.data)).length };
+      const bytes = new TextEncoder().encode(JSON.stringify(result.data)).length;
+      if (!result.revision) return { ms, bytes };
+      if (result.data.players.length !== 10 || result.data.profileCount !== 12000 ||
+          result.data.timeline.length !== 72 || result.data.players[0].name !== 'Sample11999') {
+        throw new Error('Invalid leaderboard or history');
+      }
+      const cached = await read('sample', result.revision);
+      if (!cached.unchanged || cached.data) throw new Error('Unchanged file was retransmitted');
+      return { ms, bytes, unchangedBytes: new TextEncoder().encode(JSON.stringify(cached)).length };
     })()`);
-    console.log("PROFILE_RESULT " + JSON.stringify(report));
     if (iteration === 0) {
+      await wait(1800);
+      report.idleFrameRequests = await run(`(async () => {
+        let frames = 0;
+        const request = window.requestAnimationFrame;
+        window.requestAnimationFrame = cb => { frames++; return request.call(window, cb); };
+        await new Promise(resolve => setTimeout(resolve, 500));
+        window.requestAnimationFrame = request;
+        return frames;
+      })()`);
+    }
+    console.log("PROFILE_RESULT " + JSON.stringify(report));
+    if (iteration === 0 && report.repeat.unchangedBytes) {
       await run("location.hash = '#/servers/sample?start=true'; void 0");
       await until("document.querySelector('[role=alertdialog]')");
       await wait(450);

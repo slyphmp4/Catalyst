@@ -68,6 +68,7 @@ import {
   OnNgrokUrlChangedFn,
   GetLocalIpFn,
   GetAnalyticsDataFn,
+  GetAnalyticsSnapshotFn,
 } from "@shared/types";
 
 // Type definition for the preload process
@@ -162,6 +163,7 @@ declare global {
       setNgrokEnabled: (enabled: boolean) => Promise<void>;
       removeNgrokAuthtoken: () => Promise<{ success: boolean; error?: string }>;
       getAnalyticsData: GetAnalyticsDataFn;
+      getAnalyticsSnapshot: GetAnalyticsSnapshotFn;
       getSystemInfo: () => Promise<{ totalMemoryMB: number; maxRamMB: number }>;
       // App readiness
       appReady: () => Promise<{ ready: boolean }>;
