@@ -44,7 +44,8 @@ function prepare(profile, sampleCount) {
 
 if (!process.versions.electron) {
   const electron = require("electron");
-  for (let i = 0; i < 6; i++) {
+  const iterations = process.env.CATALYST_PROFILE_ASAR ? 1 : 6;
+  for (let i = 0; i < iterations; i++) {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-profile-"));
     try {
       prepare(profile, i < 3 ? 7200 : 100);
@@ -89,8 +90,10 @@ if (!process.versions.electron) {
           height: Math.min(innerHeight - y, Math.ceil(rect.height) + 24) };
       })()`);
       const img = await view.capturePage(bounds);
-      const jpg = img.toJPEG(93).toString("base64");
-      for (let i = 0; i < jpg.length; i += 4000) console.log("PROFILE_IMAGE_" + label + " " + jpg.slice(i, i + 4000));
+      if (process.env.CATALYST_PROFILE_IMAGES) {
+        fs.mkdirSync(process.env.CATALYST_PROFILE_IMAGES, { recursive: true });
+        fs.writeFileSync(path.join(process.env.CATALYST_PROFILE_IMAGES, label + ".png"), img.toPNG());
+      }
     };
 
     await until("document.querySelector('main h1')?.textContent === 'Dashboard' && document.body.innerText.includes('Meadow')");
@@ -131,7 +134,31 @@ if (!process.versions.electron) {
       })()`);
     }
     console.log("PROFILE_RESULT " + JSON.stringify(report));
+    if (!process.env.CATALYST_PROFILE_BASE) {
+      assert.ok(report.repeat.unchangedBytes, "Snapshot API is missing");
+    }
     if (iteration === 0 && report.repeat.unchangedBytes) {
+      // A settled graph must repaint when its pointer moves.
+      const changed = await run(`(async () => {
+        const chart = document.querySelector('main svg[aria-label="Chart"]').parentElement;
+        chart.scrollIntoView({block: 'center', behavior: 'instant'});
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        const canvas = chart.querySelector('canvas');
+        const rect = canvas.getBoundingClientRect();
+        const previous = canvas.toDataURL();
+        chart.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, clientX: rect.x + rect.width * 0.6, clientY: rect.y + rect.height / 2,
+        }));
+        await new Promise(resolve => setTimeout(resolve, 250));
+        return previous !== canvas.toDataURL();
+      })()`);
+      assert.equal(changed, true, "Chart did not respond to pointer movement");
+      const file = path.join(profile, "servers", "sample", "plugins", "CatalystAnalytics", "data", "analytics.json");
+      fs.writeFileSync(file, "{");
+      assert.equal(await run("window.context.getAnalyticsSnapshot('sample').then(result => result.success)"), false);
+      fs.writeFileSync(file, JSON.stringify({ overview: {}, players: [], lastUpdated: new Date().toISOString() }));
+      assert.equal(await run("window.context.getAnalyticsSnapshot('sample').then(result => result.data.profileCount)"), 0);
+
       await run("location.hash = '#/servers/sample?start=true'; void 0");
       await until("document.querySelector('[role=alertdialog]')");
       await wait(450);
@@ -161,6 +188,8 @@ if (!process.versions.electron) {
         };
       })()`);
       assert.deepEqual(layout, { font: true, fits: true });
+      await run("document.querySelector('.save-notice button').click()");
+      await until("!document.querySelector('.save-notice')");
     }
   }
 
@@ -170,5 +199,6 @@ if (!process.versions.electron) {
       measure(window).then(() => app.exit(0), err => { console.error(err); app.exit(1); });
     });
   });
-  require(path.resolve(__dirname, "../out/main/index.js"));
+  const root = process.env.CATALYST_PROFILE_ASAR || path.resolve(__dirname, "..");
+  require(path.join(root, "out/main/index.js"));
 }

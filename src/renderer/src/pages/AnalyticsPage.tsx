@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { AnalyticsTab } from '@/components/AnalyticsTab'
+// This route is already lazy. Avoid a second Suspense fallback before the first read.
+import { AnalyticsTab } from '@/components/DitherAnalyticsTab'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Select,
@@ -11,22 +12,23 @@ import {
 } from '@/components/ui/select'
 import { useServerStore } from '@/stores/serverStore'
 
+function defaultServer(servers: ReturnType<typeof useServerStore.getState>['servers']) {
+  const enabled = servers.filter(server => server.analyticsEnabled &&
+    (server.framework === 'Paper' || server.framework === 'Purpur'))
+  return enabled.find(server => server.status === 'Online') ?? enabled[0]
+    ?? servers.find(server => server.status === 'Online') ?? servers[0]
+}
+
 export function AnalyticsPage() {
   const servers = useServerStore(state => state.servers)
   const loaded = useServerStore(state => state.loaded)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   // Keep the user's choice across status changes, but recover from a deleted selection.
-  const selectedServer = servers.find(server => server.id === selectedId)
+  const selectedServer = servers.find(server => server.id === selectedId) ?? defaultServer(servers)
   useEffect(() => {
-    if (selectedServer || !servers.length) return
-    const enabled = servers.filter(server => server.analyticsEnabled &&
-      (server.framework === 'Paper' || server.framework === 'Purpur'))
-    const preferred = enabled.find(server => server.status === 'Online') ?? enabled[0]
-      ?? servers.find(server => server.status === 'Online') ?? servers[0]
-    setSelectedId(preferred.id)
-  }, [servers, selectedServer])
-
+    if (selectedServer && selectedServer.id !== selectedId) setSelectedId(selectedServer.id)
+  }, [selectedId, selectedServer])
   if (!loaded) {
     return (
       <div className="flex flex-1 items-center justify-center">
@@ -60,7 +62,7 @@ export function AnalyticsPage() {
             Player activity and performance metrics per server
           </p>
         </div>
-        <Select value={selectedId ?? undefined} onValueChange={setSelectedId}>
+        <Select value={selectedServer?.id ?? ''} onValueChange={setSelectedId}>
           <SelectTrigger className="w-56">
             <SelectValue placeholder="Select a server" />
           </SelectTrigger>

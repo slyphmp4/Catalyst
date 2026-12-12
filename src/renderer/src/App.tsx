@@ -5,18 +5,16 @@ import type { UpdateCheckResult } from "@shared/types";
 import { DashboardLayout } from "@/layouts/DashboardLayout";
 import { ErrorPage } from "@/components/ErrorPage";
 import catalystLogo from "@/assets/catalystwithlogotransparent.png";
+import { DashboardPage } from "@/pages/DashboardPage";
 
-const loadDashboardPage = () => import("@/pages/DashboardPage");
 const loadServersPage = () => import("@/pages/ServersPage");
 const loadServerDetailPage = () => import("@/pages/ServerDetailPage");
 const loadSettingsPage = () => import("@/pages/SettingsPage");
 const loadAnalyticsPage = () => import("@/pages/AnalyticsPage");
 
-const DashboardPage = lazy(() => loadDashboardPage().then(m => ({ default: m.DashboardPage })));
 const ServersPage = lazy(() => loadServersPage().then(m => ({ default: m.ServersPage })));
 const ServerDetailPage = lazy(() => loadServerDetailPage().then(m => ({ default: m.ServerDetailPage })));
 const SettingsPage = lazy(() => loadSettingsPage().then(m => ({ default: m.SettingsPage })));
-const AnalyticsPage = lazy(() => loadAnalyticsPage().then(m => ({ default: m.AnalyticsPage })));
 const UpdateNotifier = lazy(() => import("@/components/UpdateNotifier").then(m => ({ default: m.UpdateNotifier })));
 
 class DashboardErrorBoundary extends Component<
@@ -92,10 +90,15 @@ const router = createHashRouter([
         element: <DashboardLayout />,
         errorElement: <ErrorPage />,
         children: [
-            { index: true, element: <Suspense fallback={<RouteSkeleton />}><DashboardPage /></Suspense>, errorElement: <ErrorPage /> },
+            { index: true, element: <DashboardPage />, errorElement: <ErrorPage /> },
             { path: "servers", element: <Suspense fallback={<RouteSkeleton />}><ServersPage /></Suspense>, errorElement: <ErrorPage /> },
             { path: "servers/:id", element: <Suspense fallback={<RouteSkeleton />}><ServerDetailPage /></Suspense>, errorElement: <ErrorPage /> },
-            { path: "analytics", element: <Suspense fallback={<RouteSkeleton />}><AnalyticsPage /></Suspense>, errorElement: <ErrorPage /> },
+            {
+                path: "analytics",
+                lazy: async () => ({ Component: (await loadAnalyticsPage()).AnalyticsPage }),
+                hydrateFallbackElement: <RouteSkeleton />,
+                errorElement: <ErrorPage />,
+            },
             { path: "settings", element: <Suspense fallback={<RouteSkeleton />}><SettingsPage /></Suspense>, errorElement: <ErrorPage /> },
         ],
     },
@@ -138,10 +141,6 @@ const App = () => {
             setShowDashboard(true);
         };
         const fallback = setTimeout(finish, 2500);
-        if (!location.hash || location.hash === "#/") {
-            // The route's error boundary handles a failed import when mounted.
-            void loadDashboardPage().catch(() => undefined);
-        }
         const ready = window.context?.appReady?.();
         if (ready) void ready.then(finish, finish);
         else finish();

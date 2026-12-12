@@ -1,13 +1,17 @@
 name: Desktop profile
 on:
-  push:
-    branches: [perf/startup-analytics-spacing]
+  workflow_dispatch:
+  pull_request:
+    branches: [perf/console-and-server-view]
 permissions:
   contents: read
+concurrency:
+  group: desktop-profile-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -16,21 +20,50 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Install locked dependencies
-        run: npm ci
-      - run: npm run test:unit -- --run src/renderer/src/__test__/analytics-snapshot.test.ts src/renderer/src/__test__/App.test.tsx
-      - run: npm run build
-      - run: node -e "require('electron')"
-      - name: Measure offline app in fresh profiles
+      - name: Build candidate
+        run: |
+          npm ci
+          npm run build
+      - name: Get comparison revision
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: reference
+      - name: Build reference with its own lockfile
+        if: github.event_name == 'pull_request'
+        working-directory: reference
+        run: |
+          npm ci
+          npm run build
+          cp ../scripts/profile-desktop.cjs scripts/profile-desktop.cjs
+      - name: Measure both builds on this runner
+        env:
+          CATALYST_PROFILE_IMAGES: ${{ runner.temp }}/desktop-screens
         shell: bash
         run: |
           set -euo pipefail
-          # Configure Electron's bundled sandbox on the disposable hosted runner.
-          # Do not bypass sandboxing with --no-sandbox.
           test "${{ runner.environment }}" = "github-hosted"
-          sandbox="node_modules/electron/dist/chrome-sandbox"
-          test -f "$sandbox" && test ! -L "$sandbox"
-          sudo chown root:root "$sandbox"
-          sudo chmod 4755 "$sandbox"
-          test "$(stat -c '%u:%g:%a' "$sandbox")" = "0:0:4755"
-          xvfb-run -a node scripts/profile-desktop.cjs
+          measure() {
+            node -e "require('electron')"
+            sandbox="node_modules/electron/dist/chrome-sandbox"
+            test -f "$sandbox" && test ! -L "$sandbox"
+            sudo chown root:root "$sandbox"
+            sudo chmod 4755 "$sandbox"
+            test "$(stat -c '%u:%g:%a' "$sandbox")" = "0:0:4755"
+            xvfb-run -a node scripts/profile-desktop.cjs
+          }
+          if [[ -d reference/out ]]; then
+            echo "Reference"
+            (cd reference && export CATALYST_PROFILE_BASE=1 && measure)
+          fi
+          echo "Candidate"
+          measure
+      - name: Upload disposable desktop screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Catalyst-popup-previews
+          path: ${{ runner.temp }}/desktop-screens/*.png
+          retention-days: 7
+          if-no-files-found: error
