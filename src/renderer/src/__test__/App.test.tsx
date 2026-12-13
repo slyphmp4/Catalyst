@@ -6,6 +6,8 @@ import { describe, beforeEach, afterEach, expect, test, vi } from "vitest";
 import { act } from "react";
 import App from "@/App";
 
+vi.mock("@/layouts/DashboardLayout", () => ({ DashboardLayout: () => <main>Workspace</main> }));
+
 describe("Catalyst app shell", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -23,7 +25,7 @@ describe("Catalyst app shell", () => {
   test("renders the Catalyst splash screen", () => {
     expect(screen.getByAltText("Catalyst")).toBeInTheDocument();
     expect(screen.getByText(/Preparing your workspace and syncing server state/i)).toBeInTheDocument();
-    expect(window.context.setAlwaysOnTop).toHaveBeenCalledWith(true);
+    expect(window.context.setAlwaysOnTop).not.toHaveBeenCalled();
     expect(window.context.appReady).toHaveBeenCalled();
   });
 
@@ -37,15 +39,18 @@ describe("Catalyst app shell", () => {
     expect(screen.getByRole("status", { name: /loading/i })).toBeInTheDocument();
   });
 
-  test("cancels a scheduled splash transition when the app unmounts", async () => {
+  test("opens immediately when ready without a delayed resize", async () => {
     cleanup();
     vi.mocked(window.context.appReady).mockResolvedValueOnce({ ready: true });
-    const mounted = render(<App />);
-    await act(async () => {});
-    mounted.unmount();
+    await act(async () => { render(<App />); });
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(3000); });
-    expect(window.context.setAlwaysOnTop).not.toHaveBeenCalledWith(false);
     expect(window.context.resizeWindow).not.toHaveBeenCalled();
+  });
+
+  test("falls back when readiness never resolves", async () => {
+    await act(async () => { vi.advanceTimersByTime(2500); });
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
   });
 
   test("ignores a readiness response arriving after unmount", async () => {

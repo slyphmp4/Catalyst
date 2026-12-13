@@ -1,9 +1,11 @@
 import type { ServerVersionCatalog } from "@shared/types";
+import { isVelocityVersion } from "@shared/velocity-policy";
 
 const sources = {
   Vanilla: "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
   Fabric: "https://meta.fabricmc.net/v2/versions/game",
   Paper: "https://fill.papermc.io/v3/projects/paper",
+  Velocity: "https://fill.papermc.io/v3/projects/velocity",
   Purpur: "https://api.purpurmc.org/v2/purpur",
 } as const;
 type Platform = keyof typeof sources;
@@ -47,12 +49,19 @@ export function parseServerVersions(platform: Platform, data: unknown): string[]
     case "Fabric":
       versions = asArray(data).map(asRecord).filter(item => item.stable === true).map(item => item.version);
       break;
+    case "Velocity":
     case "Paper":
       versions = Object.values(asRecord(asRecord(data).versions)).flatMap(asArray);
       break;
     case "Purpur":
       versions = asArray(asRecord(data).versions);
       break;
+  }
+  if (platform === "Velocity") {
+    const result = [...new Set(versions.filter(isVelocityVersion))].sort((a,b) =>
+      Number(a.endsWith("-SNAPSHOT")) - Number(b.endsWith("-SNAPSHOT")) || compareVersions(a.replace(/-SNAPSHOT$/, ""), b.replace(/-SNAPSHOT$/, "")));
+    if (!result.length) throw new Error("No supported Velocity versions");
+    return result;
   }
   // Keep the existing supported legacy floor. The provider determines availability.
   const result = Array.from(new Set(versions.filter(numericRelease).filter(version => {

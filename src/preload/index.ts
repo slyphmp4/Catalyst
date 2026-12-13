@@ -8,7 +8,6 @@ import {
   WindowControlFn,
   CreateServerFn,
   ServerCreationProgress,
-  ConsoleLine,
   ServerStatusUpdate,
   ServerStats,
   ServerProperty,
@@ -26,6 +25,7 @@ import {
   LogToMainFn,
   NgrokTunnelInfo,
   AnalyticsData,
+  AnalyticsSnapshotResult,
   AppPreferences,
   AiAssistantAction,
   AiAssistantChatRequest,
@@ -86,6 +86,7 @@ try {
     createServer: (params: Parameters<CreateServerFn>[0]) =>
       ipcRenderer.invoke("createServer", params),
     getServers: () => ipcRenderer.invoke("getServers"),
+    changeVelocityNetwork: (proxyId:string, action:import("../shared/velocity-network").NetworkAction) => ipcRenderer.invoke("changeVelocityNetwork",proxyId,action),
     deleteServer: (serverId: string) => ipcRenderer.invoke("deleteServer", serverId),
     onServerCreationProgress: (handler: (progress: ServerCreationProgress) => void) => {
       const listener = (_event: unknown, progress: ServerCreationProgress) =>
@@ -102,18 +103,17 @@ try {
     sendCommand: (id: string, command: string) =>
       ipcRenderer.invoke("sendCommand", id, command),
     getServerLogs: (serverId: string) => ipcRenderer.invoke("getServerLogs", serverId),
-    onConsoleOutput: (handler: (serverId: string, line: ConsoleLine) => void) => {
-      const listener = (_event: unknown, serverId: string, line: ConsoleLine) =>
-        handler(serverId, line);
-      ipcRenderer.on("consoleOutput", listener);
-      return () => ipcRenderer.removeListener("consoleOutput", listener);
-    },
+    readConsole: (serverId: string, reader: number, after?: number) =>
+      ipcRenderer.invoke("readConsole", serverId, reader, after),
+    releaseConsole: (reader: number) => ipcRenderer.invoke("releaseConsole", reader),
     onServerStatus: (handler: (update: ServerStatusUpdate) => void) => {
       const listener = (_event: unknown, update: ServerStatusUpdate) =>
         handler(update);
       ipcRenderer.on("serverStatus", listener);
       return () => ipcRenderer.removeListener("serverStatus", listener);
     },
+    getVelocityProperties: (id:string) => ipcRenderer.invoke("getVelocityProperties",id),
+    saveVelocityProperties: (id:string,revision:string,edits:import("../shared/velocity-properties").VelocityPropertyEdit[]) => ipcRenderer.invoke("saveVelocityProperties",id,revision,edits),
     getServerProperties: (id: string) =>
       ipcRenderer.invoke("getServerProperties", id),
     saveServerProperties: (id: string, properties: ServerProperty[]) =>
@@ -222,7 +222,7 @@ try {
 
     // Ngrok
     installNgrok: () => ipcRenderer.invoke("installNgrok"),
-    startNgrok: (serverId: string, port: number) =>
+    startNgrok: (serverId: string, port?: number) =>
       ipcRenderer.invoke("startNgrok", serverId, port),
     stopNgrok: (serverId: string) =>
       ipcRenderer.invoke("stopNgrok", serverId),
@@ -255,6 +255,8 @@ try {
       ipcRenderer.invoke("removeNgrokAuthtoken"),
 
     // Analytics
+    getAnalyticsSnapshot: (serverId: string, knownRevision?: string): Promise<AnalyticsSnapshotResult> =>
+      ipcRenderer.invoke("getAnalyticsSnapshot", serverId, knownRevision),
     getAnalyticsData: (serverId: string): Promise<{ success: boolean; data?: AnalyticsData; error?: string }> =>
       ipcRenderer.invoke("getAnalyticsData", serverId),
 

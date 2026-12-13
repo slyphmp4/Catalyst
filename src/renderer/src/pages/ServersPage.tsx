@@ -37,10 +37,12 @@ import {
     PaginationNext,
     PaginationPrevious,
 } from "@/components/ui/pagination"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
-import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight } from "lucide-react"
+import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight, Link2 } from "lucide-react"
 import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
+import { canAutoLinkBackend } from "@shared/velocity-network"
+import { recommendVelocityHeapMB, selectVelocityVersionOptions } from "@shared/velocity-policy"
 import { useServerStore } from "@/stores/serverStore"
 
 const ITEMS_PER_PAGE = 20
@@ -87,7 +89,10 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
 export function ServersPage() {
     const navigate = useNavigate()
     const [searchParams] = useSearchParams()
-    const { servers, loaded, refresh, removeServer } = useServerStore()
+    const servers = useServerStore(state => state.servers)
+    const loaded = useServerStore(state => state.loaded)
+    const refresh = useServerStore(state => state.refresh)
+    const removeServer = useServerStore(state => state.removeServer)
     const [currentPage, setCurrentPage] = useState(1)
     const [isCreating, setIsCreating] = useState(false)
     const [showCreateForm, setShowCreateForm] = useState(searchParams.get('create') === 'true')
@@ -96,6 +101,9 @@ export function ServersPage() {
     const [creationProgress, setCreationProgress] = useState<ServerCreationProgress | null>(null)
     const [creationError, setCreationError] = useState<string | null>(null)
     const [enableAnalytics, setEnableAnalytics] = useState(true)
+    const [creationWarning, setCreationWarning] = useState<string|null>(null)
+    const [proxyId, setProxyId] = useState(searchParams.get("proxy") || "none")
+    const proxies = servers.filter(s=>s.framework==="Velocity")
 
     // Import state
     const [showImportDialog, setShowImportDialog] = useState(false)
@@ -135,6 +143,7 @@ export function ServersPage() {
     // Form state
     const [newServerName, setNewServerName] = useState("")
     const [selectedVersion, setVersion] = useState("")
+    const [showVelocitySnapshots, setShowVelocitySnapshots] = useState(false)
     const [versionCatalog, setVersionCatalog] = useState<{ platform: string; versions: string[]; stale: boolean; error?: string } | null>(null)
     const [catalogRetry, setCatalogRetry] = useState(0)
     const [framework, setFramework] = useState("Paper")
@@ -146,8 +155,10 @@ export function ServersPage() {
     const [maxRamMB, setMaxRamMB] = useState(16384)
 
     const currentCatalog = versionCatalog?.platform === framework ? versionCatalog : null
-    const availableVersions = currentCatalog?.versions ?? []
-    const version = availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? ""
+    const catalogVersions = currentCatalog?.versions ?? []
+    const velocityOptions = framework === "Velocity" ? selectVelocityVersionOptions(catalogVersions, selectedVersion, showVelocitySnapshots) : null
+    const availableVersions = velocityOptions?.available ?? catalogVersions
+    const version = velocityOptions?.selected ?? (availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? "")
     const loadingVersions = !currentCatalog
     const currentLoaders = framework === "Fabric" && loaderCatalog?.game === version ? loaderCatalog : null
     const loaderSelection = loaderChoice?.game === version ? loaderChoice.selection : "stable"
@@ -167,6 +178,8 @@ export function ServersPage() {
     }, [framework, version, showCreateForm, loaderRetry])
     const handleFrameworkChange = (nextFramework: string) => {
         setFramework(nextFramework)
+        setShowVelocitySnapshots(false)
+        if(nextFramework==="Velocity"||!["Paper","Purpur"].includes(nextFramework))setProxyId("none")
         setLoaderChoice(null)
         setLoaderCatalog(null)
         setVersion("")
@@ -188,7 +201,9 @@ export function ServersPage() {
         })()
         return () => { cancelled = true }
     }, [framework, showCreateForm, catalogRetry])
-    const effectiveRamMB = ramOption === "custom"
+    const selectedProxy = proxies.find(p=>p.id===proxyId)
+    const proxySelectionValid = proxyId==="none" || !canAutoLinkBackend(framework,version) || !!selectedProxy && (selectedProxy.status==="Offline"||selectedProxy.status==="Idle")
+    const effectiveRamMB = framework === "Velocity" ? recommendVelocityHeapMB() : ramOption === "custom"
         ? parseInt(customRamMB, 10) || 0
         : parseInt(ramOption, 10)
 
@@ -215,12 +230,13 @@ export function ServersPage() {
 
     const handleCreateServer = async () => {
         if (!newServerName.trim()) return
-        if (effectiveRamMB < 512 || loadingVersions || !version || !loaderReady) return
+        if (effectiveRamMB < 512 || loadingVersions || !version || !loaderReady || !proxySelectionValid) return
 
         setIsCreating(true)
         isCreatingRef.current = true
         setCreationProgress(null)
         setCreationError(null)
+        setCreationWarning(null)
 
         const result = await window.context.createServer({
             name: newServerName.trim(),
@@ -229,6 +245,7 @@ export function ServersPage() {
             // Pin the exact displayed resolution so a catalog refresh cannot change the user\u0027s choice.
             fabricLoaderSelection: framework === "Fabric" ? resolvedLoader?.version : undefined,
             ramMB: effectiveRamMB,
+            proxyId: canAutoLinkBackend(framework,version) && proxies.some(p=>p.id===proxyId) ? proxyId : undefined,
             enableAnalytics: enableAnalytics && (framework === "Paper" || framework === "Purpur"),
         })
 
@@ -244,10 +261,13 @@ export function ServersPage() {
             setLoaderCatalog(null)
             setLoaderChoice(null)
             setFramework("Paper")
+            setShowVelocitySnapshots(false)
             setRamOption("4096")
             setCustomRamMB("")
             setShowCreateForm(false)
-            flashSuccess(`Server "${result.server.name}" was created.`)
+            setProxyId("none")
+            setCreationWarning(result.warning ?? null)
+            flashSuccess(result.server.proxyLink ? `Server "${result.server.name}" created and linked to ${proxies.find(p=>p.id===result.server?.proxyLink?.proxyId)?.name??"Velocity"}.` : `Server "${result.server.name}" was created.`)
         } else {
             setCreationError(result.error || "Unknown error occurred")
         }
@@ -392,6 +412,14 @@ export function ServersPage() {
                 </div>
             </header>
 
+            {creationWarning && (
+                <Alert variant="destructive" className="items-center">
+                    <AlertDescription>{creationWarning}</AlertDescription>
+                    <AlertAction>
+                        <Button variant="ghost" size="sm" onClick={() => setCreationWarning(null)}>Dismiss</Button>
+                    </AlertAction>
+                </Alert>
+            )}
             <AnimatePresence>
                 {successMessage && (
                     <motion.div
@@ -449,19 +477,31 @@ export function ServersPage() {
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="grid gap-2">
-                                        <FieldLabel>Version</FieldLabel>
+                                        <FieldLabel>{framework === "Velocity" ? "Proxy version" : "Version"}</FieldLabel>
                                         <Select value={version} onValueChange={v => { setVersion(v); setLoaderChoice(null); setLoaderCatalog(null) }} disabled={isCreating || loadingVersions || !availableVersions.length}>
                                             <SelectTrigger>
                                                 <SelectValue placeholder={loadingVersions ? "Loading versions..." : "No versions available"} />
                                             </SelectTrigger>
                                             <SelectContent className="max-h-60">
                                                 {availableVersions.map((v) => (
-                                                    <SelectItem key={v} value={v}>{v}</SelectItem>
+                                                    <SelectItem key={v} value={v}>{v}{framework === "Velocity" && v.endsWith("-SNAPSHOT") && <span className="ml-2 text-[10px] text-muted-foreground">Preview</span>}</SelectItem>
                                                 ))}
                                             </SelectContent>
                                         </Select>
+                                        {framework === "Velocity" && <>
+                                            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                                                <input type="checkbox" className="h-4 w-4 accent-primary" checked={showVelocitySnapshots} disabled={isCreating} onChange={event => {
+                                                    const checked = event.target.checked
+                                                    setShowVelocitySnapshots(checked)
+                                                    setVersion(selectVelocityVersionOptions(catalogVersions, version, checked).selected)
+                                                }}/>
+                                                Show snapshots
+                                            </label>
+                                            {version.endsWith("-SNAPSHOT") && <p className="text-[11px] text-muted-foreground">Development build; may be unstable.</p>}
+                                            {!loadingVersions && !currentCatalog?.error && !availableVersions.length && !showVelocitySnapshots && catalogVersions.some(v=>v.endsWith("-SNAPSHOT")) && <p className="text-[11px] text-muted-foreground">No release versions available. Enable snapshots to view development builds.</p>}
+                                        </>}
                                     </div>
-                                    <div className="grid gap-2">
+                                    <div className="grid gap-2 content-start">
                                         <FieldLabel>Platform</FieldLabel>
                                         <Select value={framework} onValueChange={handleFrameworkChange} disabled={isCreating}>
                                             <SelectTrigger>
@@ -472,6 +512,7 @@ export function ServersPage() {
                                                 <SelectItem value="Purpur">Purpur</SelectItem>
                                                 <SelectItem value="Fabric">Fabric</SelectItem>
                                                 <SelectItem value="Vanilla">Vanilla</SelectItem>
+                                                <SelectItem value="Velocity">Velocity (Proxy)</SelectItem>
                                             </SelectContent>
                                         </Select>
                                     </div>
@@ -512,7 +553,10 @@ export function ServersPage() {
                                             ) : <p className="text-xs text-muted-foreground">{resolvedLoader ? "Selected loader: " + resolvedLoader.version : "Choose an available loader version."}</p>}
                                     </div>
                                 )}
-                                <div className="grid gap-2">
+                                {framework === "Velocity" ? <div className="rounded-lg border border-border p-3 text-sm">
+                                    <p className="font-medium">Automatic memory · {formatRam(effectiveRamMB)}</p>
+                                    <p className="text-xs text-muted-foreground mt-1">Velocity is a proxy. Use its Network tab after creation to connect game servers.</p>
+                                </div> : <div className="grid gap-2">
                                     <FieldLabel>RAM</FieldLabel>
                                     <Select value={ramOption} onValueChange={setRamOption} disabled={isCreating}>
                                         <SelectTrigger className="w-[200px]">
@@ -544,8 +588,17 @@ export function ServersPage() {
                                             </span>
                                         </div>
                                     )}
-                                </div>
+                                </div>}
 
+                                {framework !== "Velocity" && proxies.length > 0 && <div className="grid gap-2 rounded-lg border border-border p-3">
+                                    <FieldLabel>Connect to Velocity (optional)</FieldLabel>
+                                    <Select value={proxies.some(p=>p.id===proxyId)?proxyId:"none"} onValueChange={setProxyId} disabled={isCreating||!canAutoLinkBackend(framework,version)}>
+                                        <SelectTrigger><SelectValue placeholder="Choose a proxy" /></SelectTrigger>
+                                        <SelectContent><SelectItem value="none">Standalone server</SelectItem>{proxies.map(p=><SelectItem key={p.id} value={p.id} disabled={p.status!=="Offline"&&p.status!=="Idle"}>{p.name} · {p.status}</SelectItem>)}</SelectContent>
+                                    </Select>
+                                    {!proxySelectionValid&&<p className="text-xs text-destructive">Stop the selected proxy or choose Standalone server.</p>}
+                                    <p className="text-xs text-muted-foreground">{canAutoLinkBackend(framework,version)?"Catalyst will assign a local port and configure secure forwarding. The proxy must be stopped.":"This platform/version needs a dedicated forwarding adapter. Automatic linking is not supported yet."}</p>
+                                </div>}
                                 {(framework === "Paper" || framework === "Purpur") && (
                                     <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 p-3.5">
                                         <div>
@@ -597,7 +650,7 @@ export function ServersPage() {
                                 <div className="flex gap-3">
                                     <Button
                                         onClick={handleCreateServer}
-                                        disabled={isCreating || loadingVersions || !version || !loaderReady || !newServerName.trim() || effectiveRamMB < 512}
+                                        disabled={isCreating || loadingVersions || !version || !loaderReady || !newServerName.trim() || effectiveRamMB < 512 || !proxySelectionValid}
                                     >
                                         {isCreating ? <Spinner className="mr-1" /> : <Plus className="h-4 w-4" />}
                                         {isCreating ? "Creating server..." : "Create server"}
@@ -638,14 +691,21 @@ export function ServersPage() {
                         return (
                             <div
                                 key={server.id}
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => navigate(`/servers/${server.id}`)}
-                                className={`group flex cursor-pointer items-center gap-4 px-5 py-4 transition-colors duration-200 hover:bg-muted/40 ${
+                                onKeyDown={(event) => {
+                                    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return
+                                    event.preventDefault()
+                                    navigate(`/servers/${server.id}`)
+                                }}
+                                className={`group flex cursor-pointer items-center gap-4 px-5 py-4 transition-colors duration-150 hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none ${
                                     index > 0 ? "border-t border-border" : ""
                                 }`}
                             >
                                 <span className={`status-dot ${STATUS_DOT[server.status]}`} />
                                 <div className="min-w-0 flex-1">
-                                    <p className="truncate text-[13.5px] font-medium text-foreground">{server.name}</p>
+                                    <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Linked to Velocity"><title>{`Linked to ${proxies.find(p=>p.id===server.proxyLink?.proxyId)?.name??"Velocity"}`}</title></Link2>}</p>
                                     <p className="mt-0.5 text-[12px] text-muted-foreground">
                                         {server.framework} {server.version}{server.framework === "Fabric" && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
                                     </p>
@@ -665,6 +725,7 @@ export function ServersPage() {
                                         <Button
                                             variant="ghost"
                                             size="icon"
+                                            aria-label={`Manage ${server.name}`}
                                             className="h-8 w-8 text-muted-foreground"
                                             onClick={(e) => e.stopPropagation()}
                                         >
@@ -764,8 +825,9 @@ export function ServersPage() {
                             Enter a name for the imported server.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <div className="py-2">
+                    <div className="grid gap-2">
                         <Input
+                            aria-label="Server name"
                             value={importName}
                             onChange={(e) =>
                                 setImportName(e.target.value.replace(/[^a-zA-Z0-9 ]/g, ""))
@@ -774,7 +836,7 @@ export function ServersPage() {
                             disabled={isImporting}
                         />
                         {importError && (
-                            <p className="mt-2 text-sm text-destructive">{importError}</p>
+                            <p className="text-sm leading-[1.5] text-destructive [overflow-wrap:anywhere]" role="alert">{importError}</p>
                         )}
                     </div>
                     <AlertDialogFooter>
@@ -783,7 +845,7 @@ export function ServersPage() {
                             disabled={isImporting || !importName.trim()}
                             onClick={handleImportServer}
                         >
-                            {isImporting && <Spinner className="mr-2" />}
+                            {isImporting && <Spinner />}
                             {isImporting ? "Importing..." : "Import"}
                         </AlertDialogAction>
                     </AlertDialogFooter>
@@ -807,8 +869,9 @@ export function ServersPage() {
                             Enter a new name for "{renameTarget?.name}"
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <div className="py-2">
+                    <div className="grid gap-2">
                         <Input
+                            aria-label="Server name"
                             value={renameValue}
                             onChange={(e) =>
                                 setRenameValue(e.target.value.replace(/[^a-zA-Z0-9 ]/g, ""))
@@ -823,7 +886,7 @@ export function ServersPage() {
                             disabled={isRenaming || !renameValue.trim()}
                             onClick={handleRenameServer}
                         >
-                            {isRenaming && <Spinner className="mr-2" />}
+                            {isRenaming && <Spinner />}
                             {isRenaming ? "Renaming..." : "Rename"}
                         </AlertDialogAction>
                     </AlertDialogFooter>

@@ -1,7 +1,7 @@
 import { app, net } from "electron";
 import type { ChangelogEntry, UpdateCheckResult } from "@shared/types";
 
-const REPO_OWNER = "leifiyoo";
+const REPO_OWNER = "slyphmp4";
 const REPO_NAME = "catalyst";
 const RELEASES_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`;
 const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;

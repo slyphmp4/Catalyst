@@ -4,6 +4,15 @@ export function isMinecraftReadyLine(line: string): boolean {
   return /^\[[^\r\n]+\bINFO\](?::\s+|\s+\(Minecraft\)\s+)Done \(\d+(?:\.\d+)?s\)! For help, type "help"\s*$/.test(clean);
 }
 
+export function isVelocityListeningLine(line: string): boolean {
+  const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim();
+  return /^\[[^\r\n]+\bINFO\](?::\s+|\s+\[com\.velocitypowered\.proxy\.network\.ConnectionManager\]:\s+)Listening on .+:\d+\s*$/.test(clean);
+}
+export function isVelocityReadyLine(line: string): boolean {
+  const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim();
+  return /^\[[^\r\n]+\bINFO\](?::\s+|\s+\[com\.velocitypowered\.proxy\.Velocity\]:\s+)Done \(\d+(?:[.,]\d+)?\s*s\)!\s*$/.test(clean);
+}
+
 export const STARTUP_WARNING_MS = 120_000;
 export const GRACEFUL_STOP_TIMEOUT_MS = 15_000;
 export const FORCE_STOP_CONFIRM_MS = 5_000;

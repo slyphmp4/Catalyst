@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish verified Catalyst v1.2.2
+        description: Publish verified Catalyst v1.2.3
         type: boolean
         default: false
 
@@ -15,14 +15,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)) && 'release' || 'checks' }}
+  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.3') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)) && 'release' || 'checks' }}
   cancel-in-progress: true
 
 jobs:
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
@@ -65,6 +66,10 @@ jobs:
         env:
           CATALYST_JAVA_LIVE_TEST: '1'
         run: npm run test:unit -- --run src/renderer/src/__test__/java-live.test.ts
+      - name: Verify live Velocity integration
+        env:
+          CATALYST_VELOCITY_LIVE_TEST: '1'
+        run: npm run test:unit -- --run src/renderer/src/__test__/velocity-live.test.ts
       - name: Verify extraction of genuine Temurin JDK archives
         if: runner.os == 'Linux'
         shell: bash
@@ -107,12 +112,22 @@ jobs:
         if: runner.os == 'Windows'
         run: npx --no-install electron-builder --win --dir --publish never
 
+      - name: Exercise packaged renderer, fonts and analytics worker (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CATALYST_PROFILE_ASAR = (Resolve-Path dist/win-unpacked/resources/app.asar).Path
+          if (!(Test-Path dist/win-unpacked/resources/licenses/Inter-OFL.txt -PathType Leaf)) {
+            throw "Missing bundled font license"
+          }
+          node scripts/profile-desktop.cjs
+
       - name: Build and verify Catalyst installer
-        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.3') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
         shell: pwsh
         run: ./scripts/build-release.ps1
       - name: Upload verified release files
-        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.3') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: catalyst-windows-release
@@ -123,7 +138,7 @@ jobs:
   publish:
     name: Publish verified Catalyst release
     needs: verify
-    if: github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    if: github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.3') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -143,7 +158,7 @@ jobs:
           cd release
           sha256sum --check SHA256SUMS.txt
           version="$(jq -er '.version' latest.json)"
-          test "$version" = "1.2.2"
+          test "$version" = "1.2.3"
           tag="v$version"
           shopt -s nullglob
           installers=( *.exe )
@@ -155,7 +170,7 @@ jobs:
             echo "::error::Existing release or tag $tag; refusing to overwrite it."
             exit 1
           fi
-          gh release create "$tag" "$setup" latest.json SHA256SUMS.txt --title "Catalyst $version" --target "$GITHUB_SHA" --generate-notes --draft
+          gh release create "$tag" "$setup" latest.json SHA256SUMS.txt --title "Catalyst $version" --target "$GITHUB_SHA" --notes "Includes Fabric Loader management, Velocity networking and offline Purpur fixes, console responsiveness, faster startup, analytics optimizations and notification spacing from PRs #12–#15. Source: $GITHUB_SHA (includes tested PR #15 head 5290f6f). Windows x64; installer is unsigned." --draft
           gh release view "$tag" --json assets --jq '.assets | map(.name) | sort' | jq -e --arg setup "$setup" '. == ([$setup,"latest.json","SHA256SUMS.txt"] | sort)'
           gh release edit "$tag" --draft=false --latest
           gh release view "$tag" --json url,isDraft,tagName,assets

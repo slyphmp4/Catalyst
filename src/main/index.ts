@@ -1,3 +1,7 @@
+import { changeVelocityNetwork, isNetworkMember, assertNetworkTransactionClear } from "./lib/velocity-network";
+import type { NetworkAction } from "@shared/velocity-network";
+import type { VelocityPropertyEdit } from "@shared/velocity-properties";
+import { getVelocityProperties, saveVelocityProperties } from "./lib/velocity-properties";
 import { acquireServerLifecycleLock } from "./lib/server-lifecycle-lock";
 import { assertNoPendingRestore } from "./lib/restore-guard";
 import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from "electron";
@@ -9,6 +13,8 @@ import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
 import { updateFabricLoader } from "./lib/server-manager";
+import { consoleLog } from "./lib/console-log";
+import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
 
@@ -63,6 +69,7 @@ import {
   getBackupStatus,
   isBackupInProgress,
   getAnalyticsData,
+  getAnalyticsSnapshot,
   getSystemInfo,
   getAppPreferences,
   updateAppPreferences,
@@ -76,7 +83,6 @@ import {
 } from "@/lib";
 import {
   installNgrok,
-  startNgrokTunnel,
   stopNgrokTunnel,
   getNgrokStatus,
   stopAllTunnels,
@@ -178,7 +184,6 @@ function createWindow(): void {
     frame: false,
     show: false,
     autoHideMenuBar: true,
-    alwaysOnTop: true,
     backgroundColor: '#000000',
     vibrancy: "under-window",
     icon,
@@ -193,7 +198,8 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.on("ready-to-show", () => {
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.maximize();
     mainWindow.show();
   });
 
@@ -250,6 +256,11 @@ function createWindow(): void {
   const rendererFile = join(__dirname, "../renderer/index.html");
   const expectedUrl = devUrl || pathToFileURL(rendererFile).href;
   trustedRenderers.set(mainWindow.webContents, expectedUrl);
+  const windowId = mainWindow.webContents.id;
+  const releaseConsole = () => consoleLog.release(windowId);
+  mainWindow.webContents.on("did-navigate", releaseConsole);
+  mainWindow.webContents.on("render-process-gone", releaseConsole);
+  mainWindow.webContents.once("destroyed", releaseConsole);
 
   // The renderer uses hash routing. Remote documents must never inherit its preload bridge.
   const guardNavigation = (event: Electron.Event, url: string) => {
@@ -288,13 +299,11 @@ app.whenReady().then(() => {
   // Clean up interval on app quit
   app.on("will-quit", () => clearInterval(autoBackupInterval));
 
-  // Clean up stale "Online" statuses from previous session
+  // Reconcile stale statuses in parallel with loading the renderer.
   const mainWin = BrowserWindow.getAllWindows()[0];
-  if (mainWin) {
-    mainWin.webContents.once("did-finish-load", () => {
-      refreshServerStatuses(mainWin);
-    });
-  }
+  const initialStatuses = mainWin && refreshServerStatuses(mainWin).catch(error => {
+    console.error("Could not reconcile server statuses at startup", error);
+  });
 
   app.on("activate", function () {
     // On macOS it's common to re-create a window in the app when the
@@ -395,7 +404,17 @@ app.whenReady().then(() => {
     if (!mainWindow) {
       return { success: false, error: "No window available" };
     }
-    return createServer(params, mainWindow);
+    const result = await createServer(params, mainWindow);
+    if (result.success && result.server && params.proxyId && result.server.framework !== "Velocity") {
+      const link = await changeVelocityNetwork(await getServers(), params.proxyId, {type:"attach",backendId:result.server.id}, id=>isRunning(id)||isBackupInProgress(id));
+      if (!link.success) return {...result,warning:"Server created, but proxy connection failed: "+link.error};
+      return {...result,server:await getServer(result.server.id) ?? result.server};
+    }
+    return result;
+  });
+
+  handleTrusted("changeVelocityNetwork", async (_event, proxyId:string, action:NetworkAction) => {
+    return changeVelocityNetwork(await getServers(),proxyId,action,id=>isRunning(id)||isBackupInProgress(id));
   });
 
   handleTrusted("getServers", async () => {
@@ -403,6 +422,7 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("deleteServer", async (_event, serverId: string) => {
+    if (await isNetworkMember(serverId)) return {success:false,error:"Detach this server from its Velocity network before deleting it"};
     const mainWindow = BrowserWindow.getAllWindows()[0];
     if (isRunning(serverId)) {
       const stopResult = await stopServer(serverId, mainWindow);
@@ -412,7 +432,9 @@ app.whenReady().then(() => {
     } else if (mainWindow) {
       await refreshServerStatuses(mainWindow);
     }
-    return deleteServer(serverId);
+    const result = await deleteServer(serverId);
+    if (result.success) consoleLog.clear(serverId);
+    return result;
   });
 
   handleTrusted("getServer", async (_event, id: string) => {
@@ -449,19 +471,41 @@ app.whenReady().then(() => {
       }
       return restartServer(id, mainWindow);
     }
-    sendCommand(id, command);
-    return { success: true };
+    return sendCommand(id, command)
+      ? { success: true }
+      : { success: false, error: "Command not sent. Check that the server is running." };
   });
 
+  handleTrusted("getVelocityProperties", async (_event, id:string) => {
+    const server=await getServer(id);
+    return server ? getVelocityProperties(server) : {success:false,error:"Proxy not found"};
+  });
+  handleTrusted("saveVelocityProperties", async (_event,id:string,revision:string,edits:VelocityPropertyEdit[]) => {
+    const release=acquireServerLifecycleLock(id);
+    if(!release)return {success:false,error:"Another server operation is in progress"};
+    try{
+      const server=await getServer(id);
+      if(!server||server.framework!=="Velocity")return {success:false,error:"Proxy not found"};
+      if(isRunning(id)||isBackupInProgress(id)||!["Offline","Idle"].includes(server.status))return {success:false,error:"Stop Velocity before changing its configuration"};
+      return await saveVelocityProperties(server,await getServers(),revision,edits);
+    }catch(error){return {success:false,error:error instanceof Error?error.message:String(error)};}
+    finally{release();}
+  });
   handleTrusted("getServerProperties", async (_event, id: string) => {
     const server = await getServer(id);
     if (!server) return [];
-    return getServerProperties(server.serverPath);
+    return getServerProperties(server.serverPath, server.framework);
   });
 
   handleTrusted("saveServerProperties", async (_event, id: string, properties: ServerProperty[]) => {
+    const release=acquireServerLifecycleLock(id);
+    if(!release)return {success:false,error:"Another server operation is in progress"};
+    try {
+    await assertNetworkTransactionClear();
     const server = await getServer(id);
     if (!server) return { success: false, error: "Server not found" };
+    if (server.framework === "Velocity") return { success: false, error: "Edit velocity.toml instead of server.properties" };
+    if (server.proxyLink) return {success:false,error:"Properties are managed by the Velocity network. Detach before editing."};
     const result = await saveServerProperties(server.serverPath, properties);
     if (result.success) {
       const maxPlayers = properties.find((property) => property.key === "max-players")?.value;
@@ -474,6 +518,7 @@ app.whenReady().then(() => {
       }
     }
     return result;
+    }catch(error){return {success:false,error:error instanceof Error?error.message:String(error)};}finally{release();}
   });
 
   handleTrusted("getWhitelist", async (_event, id: string) => {
@@ -559,6 +604,18 @@ app.whenReady().then(() => {
     return readServerFile(serverId, relativePath);
   });
 
+  handleTrusted("readConsole", (event, id: string, reader: number, after?: number) => {
+    if (typeof id !== "string" || !id || !Number.isSafeInteger(reader) ||
+        (after !== undefined && (!Number.isSafeInteger(after) || after < 0))) {
+      throw new Error("Invalid console request");
+    }
+    return consoleLog.read(event.sender.id, id, reader, after);
+  });
+
+  handleTrusted("releaseConsole", (event, reader: number) => {
+    if (Number.isSafeInteger(reader)) consoleLog.release(event.sender.id, reader);
+  });
+
   handleTrusted("getServerLogs", async (_event, serverId: string) => {
     return getServerLogs(serverId);
   });
@@ -625,6 +682,11 @@ app.whenReady().then(() => {
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await installModrinthProject(server.serverPath, request, runtime);
       }
+      if (server.framework === "Velocity") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop Velocity before changing plugins");
+        if (!request || request.projectType !== "plugin" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Velocity plugin request");
+        request = { ...request, projectType:"plugin", loader:"velocity", gameVersion:undefined };
+      }
       return await installModrinthProject(server.serverPath, request);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -646,6 +708,11 @@ app.whenReady().then(() => {
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await updateModrinthInstall(server.serverPath, request, runtime);
       }
+      if (server.framework === "Velocity") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop Velocity before changing plugins");
+        if (!request || request.projectType !== "plugin" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Velocity plugin request");
+        request = { ...request, projectType:"plugin", loader:"velocity", gameVersion:undefined };
+      }
       return await updateModrinthInstall(server.serverPath, request);
     } catch (error) {
       return { success: false, updated: false, error: error instanceof Error ? error.message : String(error) };
@@ -663,6 +730,7 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Velocity" && (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline")) throw new Error("Stop Velocity before changing plugins");
       return await removeModrinthInstall(server.serverPath, projectId);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -726,21 +794,10 @@ app.whenReady().then(() => {
     });
   });
 
-  handleTrusted("startNgrok", async (_event, serverId: string, port: number) => {
+  handleTrusted("startNgrok", async (_event, serverId: string, port?: number) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];
-    if (!mainWindow) {
-      return { success: false, error: "No window available" };
-    }
-    const result = await startNgrokTunnel(mainWindow, serverId, port);
-    if (result.success && result.publicUrl) {
-      mainWindow.webContents.send("ngrokUrlChanged", {
-        serverId,
-        publicUrl: result.publicUrl,
-        port,
-        protocol: "tcp"
-      });
-    }
-    return result;
+    if (!mainWindow) return { success: false, error: "No window available" };
+    return startServerTunnel(serverId, mainWindow, port);
   });
 
   handleTrusted("stopNgrok", async (_event, serverId: string) => {
@@ -783,7 +840,10 @@ app.whenReady().then(() => {
     return removeNgrokAuthtoken();
   });
 
-  // Analytics IPC handler
+  handleTrusted("getAnalyticsSnapshot", (_event, serverId: string, knownRevision?: string) =>
+    getAnalyticsSnapshot(serverId, knownRevision)
+  );
+
   handleTrusted("getAnalyticsData", async (_event, serverId: string) => {
     return getAnalyticsData(serverId);
   });
@@ -793,16 +853,8 @@ app.whenReady().then(() => {
     return getSystemInfo();
   });
 
-  // Signal app readiness to renderer for splash screen dismissal.
-  // Actually wait for initial data to be loaded so the splash screen
-  // hides only when the dashboard has something to show.
   handleTrusted("app:ready", async () => {
-    try {
-      // Pre-load server list so the dashboard renders with data
-      await getServers();
-    } catch {
-      // Non-fatal — the dashboard will show an empty state
-    }
+    await initialStatuses;
     return { ready: true };
   });
 

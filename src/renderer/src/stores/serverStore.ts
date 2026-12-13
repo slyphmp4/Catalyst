@@ -8,14 +8,29 @@ export interface ServerEvent {
   at: number
 }
 
+let refreshRequest = 0
 let statusRevision = 0
 const statusRevisions = new Map<string, number>()
+
+interface MetricSample {
+  players: number | null
+  memory: number | null
+  tps: number | null
+}
+
+function withoutServer<T>(entries: Record<string, T>, id: string): Record<string, T> {
+  if (!Object.hasOwn(entries, id)) return entries
+  const next = { ...entries }
+  delete next[id]
+  return next
+}
 
 interface ServerStore {
   servers: ServerRecord[]
   loaded: boolean
   /** Live runtime stats per server id (TPS, memory, players) */
   stats: Record<string, ServerStats>
+  history: Record<string, MetricSample[]>
   /** Real status-change events observed this session, newest first */
   events: ServerEvent[]
   refresh: () => Promise<void>
@@ -31,20 +46,35 @@ export const useServerStore = create<ServerStore>((set) => ({
   servers: [],
   loaded: false,
   stats: {},
+  history: {},
   events: [],
 
   refresh: async () => {
+    // A focus refresh can resolve after a newer network change or deletion.
+    const request = ++refreshRequest
+    const revision = statusRevision
     try {
-      const revision = statusRevision
       const servers = (await window.context?.getServers?.()) ?? []
-      set((state) => ({ servers: servers.map(server => {
-        const local = state.servers.find(item => item.id === server.id)
-        const current = local && (statusRevisions.get(server.id) ?? 0) > revision ? { ...server, status: local.status, players: local.players } : server
-        const stats = state.stats[server.id]
-        return current.status === "Online" && stats ? { ...current, players: `${stats.playerCount}/${stats.maxPlayers}` } : current
-      }), loaded: true }))
+      if (request !== refreshRequest) return
+      set((state) => {
+        const previous = new Map(state.servers.map(server => [server.id, server]))
+        const current = servers.map(server => {
+          const local = previous.get(server.id)
+          const next = local && (statusRevisions.get(server.id) ?? 0) > revision
+            ? { ...server, status: local.status, players: local.players }
+            : server
+          const stats = state.stats[server.id]
+          return next.status === 'Online' && stats && stats.playersKnown !== false
+            ? { ...next, players: `${stats.playerCount}/${stats.maxPlayers}` }
+            : next
+        })
+        const live = new Set(current.filter(s => s.status === 'Online' || s.status === 'Starting').map(s => s.id))
+        const keepLive = <T>(entries: Record<string, T>) =>
+          Object.fromEntries(Object.entries(entries).filter(([id]) => live.has(id)))
+        return { servers: current, stats: keepLive(state.stats), history: keepLive(state.history), loaded: true }
+      })
     } catch {
-      set({ loaded: true })
+      if (request === refreshRequest) set({ loaded: true })
     }
   },
 
@@ -52,7 +82,11 @@ export const useServerStore = create<ServerStore>((set) => ({
     statusRevisions.set(update.serverId, ++statusRevision)
     set((state) => {
       const target = state.servers.find((server) => server.id === update.serverId)
-      const statusChanged = target && target.status !== update.status
+      if (!target) return state
+      const statusChanged = target.status !== update.status
+      const clearStats = update.status === 'Offline' || update.status === 'Stopping'
+      if (!statusChanged && (update.players ?? target.players) === target.players &&
+          !(clearStats && state.stats[update.serverId])) return state
 
       return {
         servers: state.servers.map((server) =>
@@ -60,10 +94,8 @@ export const useServerStore = create<ServerStore>((set) => ({
             ? { ...server, status: update.status, players: update.players ?? server.players }
             : server
         ),
-        stats:
-          update.status === 'Offline' || update.status === 'Stopping'
-            ? Object.fromEntries(Object.entries(state.stats).filter(([serverId]) => serverId !== update.serverId))
-            : state.stats,
+        stats: clearStats ? withoutServer(state.stats, update.serverId) : state.stats,
+        history: clearStats ? withoutServer(state.history, update.serverId) : state.history,
         events: statusChanged
           ? [
               { serverId: update.serverId, serverName: target.name, status: update.status, at: Date.now() },
@@ -77,17 +109,37 @@ export const useServerStore = create<ServerStore>((set) => ({
   applyStats: (stats) =>
     set((state) => {
       const server = state.servers.find(s => s.id === stats.serverId)
-      if (server?.status === "Offline" || server?.status === "Stopping") return state
-      return ({
-      stats: { ...state.stats, [stats.serverId]: stats },
-      servers: state.servers.map(server => server.id === stats.serverId && server.status === "Online" ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server),
-    })}),
+      if (server?.status === 'Offline' || server?.status === 'Stopping' || (!server && state.loaded)) return state
+      // TPS and memory are consumed separately. Only player changes affect the list.
+      const players = `${stats.playerCount}/${stats.maxPlayers}`
+      const updatePlayers = server?.status === 'Online' && stats.playersKnown !== false && server.players !== players
+      // Keep only numbers in the trend history, never 36 copies of the online player list.
+      const sample: MetricSample = {
+        players: stats.playersKnown === false ? null : stats.playerCount,
+        memory: stats.processMemoryMB ?? stats.memoryUsedMB,
+        tps: stats.tps,
+      }
+      const history = state.history[stats.serverId] ?? []
+      return {
+        stats: { ...state.stats, [stats.serverId]: stats },
+        history: server?.status === 'Online'
+          ? { ...state.history, [stats.serverId]: [...history.slice(-35), sample] }
+          : state.history,
+        servers: updatePlayers
+          ? state.servers.map(item => item === server ? { ...item, players } : item)
+          : state.servers,
+      }
+    }),
 
-  removeServer: (id) =>
+  removeServer: (id) => {
+    ++refreshRequest
+    statusRevisions.delete(id)
     set((state) => ({
       servers: state.servers.filter((server) => server.id !== id),
-      stats: Object.fromEntries(Object.entries(state.stats).filter(([serverId]) => serverId !== id)),
-    })),
+      stats: withoutServer(state.stats, id),
+      history: withoutServer(state.history, id),
+    }))
+  },
 
   startServer: async (id) => {
     useServerStore.getState().applyStatus({ serverId: id, status: 'Starting' })

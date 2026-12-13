@@ -29,6 +29,7 @@ export {
   importServer,
   getServerDiskUsage,
   getAnalyticsData,
+  getAnalyticsSnapshot,
   getSystemInfo,
 } from "./server-manager";
 

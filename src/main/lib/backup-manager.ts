@@ -15,6 +15,7 @@ import { WebContents } from 'electron';
 import { isRunning } from './server-runner';
 import { resolveSafeServerPath, sanitizeDownloadFileName, renameWithoutOverwrite, assertRegularServerFile } from './safety';
 import { acquireServerLifecycleLock } from './server-lifecycle-lock';
+import { isNetworkMember, assertNetworkTransactionClear } from './velocity-network';
 import { replaceServerFiles, RestoreRollbackError } from './backup-restore';
 import { assertNoPendingRestore, markRestorePending, clearPendingRestore } from './restore-guard';
 
@@ -335,6 +336,8 @@ export async function restoreBackup(serverId: string, filename: string): Promise
   try {
     const server = await getServer(serverId);
     if (!server) return { success: false, error: 'Server not found' };
+    await assertNetworkTransactionClear();
+    if (await isNetworkMember(serverId)) return {success:false,error:'Detach the Velocity network before restoring a backup'};
     if (isRunning(serverId)) return { success: false, error: 'Stop the server before restoring a backup' };
 
     await assertNoPendingRestore(server.serverPath);

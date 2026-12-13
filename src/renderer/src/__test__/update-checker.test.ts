@@ -23,7 +23,7 @@ describe("GitHub release update checker helpers", () => {
       {
         tag_name: "v1.3.0",
         name: "Catalyst 1.3.0",
-        html_url: "https://github.com/leifiyoo/catalyst/releases/tag/v1.3.0",
+        html_url: "https://github.com/slyphmp4/catalyst/releases/tag/v1.3.0",
         published_at: "2026-06-13T10:00:00Z",
         body: "- Added safer shutdown\n- Improved update checks",
       },
@@ -36,16 +36,21 @@ describe("GitHub release update checker helpers", () => {
       currentVersion: "1.2.0",
       releaseName: "Catalyst 1.3.0",
       publishedAt: "2026-06-13T10:00:00Z",
-      releaseUrl: "https://github.com/leifiyoo/catalyst/releases/tag/v1.3.0",
+      releaseUrl: "https://github.com/slyphmp4/catalyst/releases/tag/v1.3.0",
       releaseNotes: "- Added safer shutdown\n- Improved update checks",
     });
+  });
+
+  test("uses the fork releases page when the API omits html_url", () => {
+    expect(buildUpdateCheckResult({ tag_name: "v1.2.3" }, "1.2.2").releaseUrl)
+      .toBe("https://github.com/slyphmp4/catalyst/releases");
   });
 
   test("does not report an update for the current release", () => {
     const result = buildUpdateCheckResult(
       {
         tag_name: "v1.2.0",
-        html_url: "https://github.com/leifiyoo/catalyst/releases/tag/v1.2.0",
+        html_url: "https://github.com/slyphmp4/catalyst/releases/tag/v1.2.0",
       },
       "1.2.0"
     );

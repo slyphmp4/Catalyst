@@ -117,6 +117,7 @@ export type ProcessPriority = "Low" | "Normal" | "High";
 export type ServerRuntimeStatus = "Starting" | "Online" | "Stopping" | "Offline" | "Idle";
 
 export type ServerRecord = {
+  proxyLink?: import("./velocity-network").ProxyLink;
   id: string;
   name: string;
   framework: string;
@@ -174,6 +175,7 @@ export type CreateServerParams = {
   fabricLoaderSelection?: FabricLoaderSelection;
   ramMB: number;
   enableAnalytics?: boolean;
+  proxyId?: string;
 };
 
 export type ServerCreationProgress = {
@@ -187,6 +189,7 @@ export type ServerCreationProgress = {
 export type CreateServerResult = {
   success: boolean;
   server?: ServerRecord;
+  warning?: string;
   error?: string;
 };
 
@@ -212,6 +215,8 @@ export type ServerStats = {
   /** Resident Java process memory (RSS / Windows working set), not heap usage. */
   processMemoryMB?: number | null;
   onlinePlayers: string[];
+  /** False when a proxy has not returned readable player telemetry. */
+  playersKnown?: boolean;
   playerCount: number;
   maxPlayers: number;
 };
@@ -354,7 +359,6 @@ export type RestartServerFn = (id: string) => Promise<{ success: boolean; error?
 export type ExportServerFn = (id: string) => Promise<{ success: boolean; error?: string; path?: string }>;
 export type ImportServerFn = (zipPath: string, customName: string) => Promise<{ success: boolean; error?: string; server?: ServerRecord }>;
 export type SendCommandFn = (id: string, command: string) => Promise<{ success: boolean; error?: string }>;
-export type OnConsoleOutputFn = (handler: (serverId: string, line: ConsoleLine) => void) => () => void;
 export type OnServerStatusFn = (handler: (update: ServerStatusUpdate) => void) => () => void;
 export type GetServerPropertiesFn = (id: string) => Promise<ServerProperty[]>;
 export type SaveServerPropertiesFn = (id: string, properties: ServerProperty[]) => Promise<{ success: boolean; error?: string }>;
@@ -446,7 +450,7 @@ export type StartNgrokResult = {
 };
 
 export type InstallNgrokFn = () => Promise<InstallNgrokResult>;
-export type StartNgrokFn = (serverId: string, port: number) => Promise<StartNgrokResult>;
+export type StartNgrokFn = (serverId: string, port?: number) => Promise<StartNgrokResult>;
 export type StopNgrokFn = (serverId: string) => Promise<{ success: boolean; error?: string }>;
 export type GetNgrokStatusFn = (serverId: string) => Promise<NgrokStatus>;
 export type OnNgrokUrlChangedFn = (handler: (info: NgrokTunnelInfo) => void) => () => void;
@@ -516,3 +520,21 @@ export type AnalyticsData = {
 };
 
 export type GetAnalyticsDataFn = (serverId: string) => Promise<{ success: boolean; data?: AnalyticsData; error?: string }>;
+
+// Display-only payload. Keep the full plugin data contract available to existing consumers.
+export type AnalyticsSnapshot = Pick<AnalyticsData,
+  "overview" | "tps" | "mspt" | "memory" | "timeline" | "clients" | "trackingConfig" | "lastUpdated"
+> & {
+  profileCount: number;
+  players: Pick<AnalyticsData["players"][number],
+    "uuid" | "name" | "online" | "clientVersion" | "totalPlayTimeSeconds"
+  >[];
+};
+
+export type AnalyticsSnapshotResult =
+  | { success: true; revision: string; data: AnalyticsSnapshot; unchanged?: false }
+  | { success: true; revision: string; unchanged: true }
+  | { success: false; error: string };
+
+export type GetAnalyticsSnapshotFn = (serverId: string, knownRevision?: string) => Promise<AnalyticsSnapshotResult>;
+

@@ -1,3 +1,4 @@
+import type { ReadConsole, ReleaseConsole } from "@shared/console";
 import {
   GetVersionsFn,
   GetWindowStateFn,
@@ -23,7 +24,6 @@ import {
   ExportServerFn,
   ImportServerFn,
   SendCommandFn,
-  OnConsoleOutputFn,
   OnServerStatusFn,
   GetServerPropertiesFn,
   SaveServerPropertiesFn,
@@ -68,6 +68,7 @@ import {
   OnNgrokUrlChangedFn,
   GetLocalIpFn,
   GetAnalyticsDataFn,
+  GetAnalyticsSnapshotFn,
 } from "@shared/types";
 
 // Type definition for the preload process
@@ -93,6 +94,7 @@ declare global {
       updateFabricLoader: (id: string, selection: string) => Promise<{ success: boolean; error?: string }>;
       createServer: CreateServerFn;
       getServers: GetServersFn;
+      changeVelocityNetwork: (proxyId:string, action:import("../shared/velocity-network").NetworkAction)=>Promise<import("../shared/velocity-network").NetworkResult>;
       getServer: GetServerFn;
       deleteServer: DeleteServerFn;
       onServerCreationProgress: OnServerCreationProgressFn;
@@ -101,8 +103,11 @@ declare global {
       stopServer: StopServerFn;
       restartServer: RestartServerFn;
       sendCommand: SendCommandFn;
-      onConsoleOutput: OnConsoleOutputFn;
+      readConsole: ReadConsole;
+      releaseConsole: ReleaseConsole;
       onServerStatus: OnServerStatusFn;
+      getVelocityProperties: (id:string)=>Promise<import("../shared/velocity-properties").VelocityPropertiesResult>;
+      saveVelocityProperties: (id:string,revision:string,edits:import("../shared/velocity-properties").VelocityPropertyEdit[])=>Promise<import("../shared/velocity-properties").VelocityPropertiesResult>;
       getServerProperties: GetServerPropertiesFn;
       saveServerProperties: SaveServerPropertiesFn;
       getWhitelist: GetWhitelistFn;
@@ -158,6 +163,7 @@ declare global {
       setNgrokEnabled: (enabled: boolean) => Promise<void>;
       removeNgrokAuthtoken: () => Promise<{ success: boolean; error?: string }>;
       getAnalyticsData: GetAnalyticsDataFn;
+      getAnalyticsSnapshot: GetAnalyticsSnapshotFn;
       getSystemInfo: () => Promise<{ totalMemoryMB: number; maxRamMB: number }>;
       // App readiness
       appReady: () => Promise<{ ready: boolean }>;

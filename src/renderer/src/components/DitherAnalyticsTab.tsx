@@ -1,8 +1,5 @@
 import {
-    useCallback,
-    useEffect,
     useMemo,
-    useRef,
     useState,
     type ReactNode,
 } from "react"
@@ -17,7 +14,9 @@ import {
     Swords,
     Terminal,
 } from "lucide-react"
-import type { AnalyticsData } from "@shared/types"
+import type { AnalyticsSnapshot } from "@shared/types"
+import { useAnalyticsSnapshot } from "@/hooks/useAnalyticsSnapshot"
+import { useServerStore } from "@/stores/serverStore"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -41,60 +40,15 @@ interface AnalyticsTabProps {
     serverId: string
 }
 
-const POLL_INTERVAL = 30_000
-const MAX_CHART_POINTS = 72
 const CLIENT_COLORS: DitherColor[] = ["blue", "purple", "green", "orange", "pink", "grey"]
 
 
 export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
-    const [data, setData] = useState<AnalyticsData | null>(null)
-    const [loading, setLoading] = useState(true)
-    const [noData, setNoData] = useState(false)
-    const [issue, setIssue] = useState("no-data")
-    const [serverOffline, setServerOffline] = useState(false)
+    const { data, issue, fresh, retry } = useAnalyticsSnapshot(serverId)
+    const online = useServerStore(state => state.servers.find(server => server.id === serverId)?.status === "Online")
     const [showSettings, setShowSettings] = useState(false)
-    const lastDataRef = useRef<AnalyticsData | null>(null)
-    const requestInFlightRef = useRef(false)
 
-    const loadData = useCallback(async () => {
-        if (requestInFlightRef.current) return
-        requestInFlightRef.current = true
-        try {
-            const result = await window.context.getAnalyticsData(serverId)
-            if (result.success && result.data) {
-                setData(result.data)
-                lastDataRef.current = result.data
-                setNoData(false)
-                setServerOffline(false)
-            } else {
-                setIssue(result.error || "read-error")
-                if (lastDataRef.current) setServerOffline(true)
-                else setNoData(true)
-            }
-        } catch {
-            setIssue("read-error")
-            if (lastDataRef.current) setServerOffline(true)
-            else setNoData(true)
-        } finally {
-            requestInFlightRef.current = false
-            setLoading(false)
-        }
-    }, [serverId])
-
-    useEffect(() => {
-        void loadData()
-        const refreshWhenVisible = () => {
-            if (!document.hidden) void loadData()
-        }
-        document.addEventListener("visibilitychange", refreshWhenVisible)
-        const poll = window.setInterval(refreshWhenVisible, POLL_INTERVAL)
-        return () => {
-            window.clearInterval(poll)
-            document.removeEventListener("visibilitychange", refreshWhenVisible)
-        }
-    }, [loadData])
-
-    if (loading && !data) {
+    if (!data && !issue) {
         return (
             <div className="grid min-h-[360px] place-items-center">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -105,7 +59,7 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
         )
     }
 
-    if (noData && !data) {
+    if (!data) {
         return (
             <div className="relative min-h-[420px] overflow-hidden rounded-xl border border-border bg-card">
                 <DitherBackdrop />
@@ -120,20 +74,16 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
                     <p className="mt-2 text-sm leading-6 text-muted-foreground">
                         {issue === "analytics-disabled" ? "Analytics was not enabled for this server." : issue === "unsupported-platform" ? "The analytics plugin currently supports Paper and Purpur only." : issue === "plugin-missing" ? "Restart the server to install the bundled plugin. Check the console if installation fails." : issue === "no-data" ? "The plugin has not written its first data file. Allow at least 30 seconds after startup and check the console for CatalystAnalytics errors." : "Check the server console and analytics data file."}
                     </p>
-                    <Button className="mt-4 self-start" variant="outline" size="sm" onClick={() => void loadData()}><RefreshCw className="mr-2 h-4 w-4" />Retry</Button>
+                    <Button className="mt-4 self-start" variant="outline" size="sm" onClick={retry}><RefreshCw className="h-4 w-4" />Retry</Button>
                 </div>
             </div>
         )
     }
 
-    const displayData = data ?? lastDataRef.current
-    if (!displayData) return null
-
     return (
         <AnalyticsWorkspace
-            data={displayData}
-            isLive={!serverOffline && !!data}
-            serverOffline={serverOffline}
+            data={data}
+            isLive={online && fresh}
             showSettings={showSettings}
             onToggleSettings={() => setShowSettings((value) => !value)}
         />
@@ -143,22 +93,17 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
 function AnalyticsWorkspace({
     data,
     isLive,
-    serverOffline,
     showSettings,
     onToggleSettings,
 }: {
-    data: AnalyticsData
+    data: AnalyticsSnapshot
     isLive: boolean
-    serverOffline: boolean
     showSettings: boolean
     onToggleSettings: () => void
 }) {
-    const { overview, players } = data
-    const timeline = useMemo(() => data.timeline.slice(-MAX_CHART_POINTS), [data.timeline])
-    const tps = useMemo(() => data.tps.slice(-MAX_CHART_POINTS), [data.tps])
-    const mspt = useMemo(() => data.mspt.slice(-MAX_CHART_POINTS), [data.mspt])
+    const { overview, players, profileCount, clients, timeline, tps, mspt } = data
     const memory = useMemo(
-        () => data.memory.slice(-MAX_CHART_POINTS).map((point) => ({
+        () => data.memory.map((point) => ({
             ...point,
             percent: point.maxMB > 0 ? Math.round((point.usedMB / point.maxMB) * 100) : 0,
         })),
@@ -170,18 +115,6 @@ function AnalyticsWorkspace({
             .sort((a, b) => a.hour.localeCompare(b.hour)),
         [overview.hourlyJoins],
     )
-    const clients = useMemo(() => {
-        if (data.clients.length) return data.clients.slice(0, 6)
-        const counts = new Map<string, number>()
-        for (const player of players) {
-            const client = normalizeClientBrand(player.clientBrand)
-            if (client) counts.set(client, (counts.get(client) ?? 0) + 1)
-        }
-        return [...counts.entries()]
-            .map(([client, count]) => ({ client, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 6)
-    }, [data.clients, players])
     const clientConfig = useMemo(
         () => Object.fromEntries(clients.map((item, index) => [
             item.client,
@@ -208,7 +141,7 @@ function AnalyticsWorkspace({
                             Intelligence layer
                         </span>
                         {isLive && <Badge variant="outline" className="h-5 border-primary/25 bg-primary/10 px-2 text-[10px] text-primary">Live</Badge>}
-                        {serverOffline && (
+                        {!isLive && (
                             <Badge variant="outline" className="h-5 gap-1 px-2 text-[10px] text-muted-foreground">
                                 <ServerOff className="h-3 w-3" />
                                 Cached
@@ -217,7 +150,7 @@ function AnalyticsWorkspace({
                     </div>
                     <h2 className="mt-1 text-xl font-semibold tracking-tight">Server analytics</h2>
                     <p className="mt-1 text-xs text-muted-foreground">
-                        Last signal {formatTimestamp(data.lastUpdated)} / {players.length} tracked profiles
+                        Last signal {formatTimestamp(data.lastUpdated)} / {profileCount} tracked profiles
                     </p>
                 </div>
                 <Button variant="outline" size="sm" onClick={onToggleSettings} aria-expanded={showSettings}>
@@ -305,7 +238,7 @@ function AnalyticsWorkspace({
                         <PulseRow label="Player load" value={overview.currentOnline + " / " + Math.max(overview.peakOnline, overview.currentOnline)} data={playerSpark} color="blue" />
                         <PulseRow label="Tick health" value={(overview.currentTps?.toFixed(1) ?? "-") + " TPS"} data={tpsSpark} color="green" />
                         <PulseRow label="Memory pressure" value={memoryLoad === null ? "-" : memoryLoad + "%"} data={memorySpark} color="purple" />
-                        <PulseRow label="MSPT" value={(overview.currentMspt?.toFixed(1) ?? "-") + " ms"} data={mspt.map((point) => point.mspt)} color="orange" />
+                        <PulseRow label="MSPT" value={(overview.currentMspt?.toFixed(1) ?? "-") + " ms"} data={msptSpark} color="orange" />
                     </div>
                 </Panel>
 
@@ -395,13 +328,10 @@ function AnalyticsWorkspace({
             </div>
 
             <section className="grid gap-4 xl:grid-cols-12">
-                <Panel className="xl:col-span-8" eyebrow="Players" title="Most active profiles" value={String(players.length)} meta="tracked">
+                <Panel className="xl:col-span-8" eyebrow="Players" title="Most active profiles" value={String(profileCount)} meta="tracked">
                     {players.length ? (
                         <div className="divide-y divide-border">
-                            {[...players]
-                                .sort((a, b) => b.totalPlayTimeSeconds - a.totalPlayTimeSeconds)
-                                .slice(0, 10)
-                                .map((player, index) => (
+                            {players.map((player, index) => (
                                     <div key={player.uuid} className="grid grid-cols-[28px_minmax(0,1fr)_70px_90px] items-center gap-2 py-2 text-xs">
                                         <span className="font-data text-[10px] text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
                                         <div className="flex min-w-0 items-center gap-2">
@@ -533,7 +463,7 @@ function DitherBackdrop() {
     )
 }
 
-function TrackingSettings({ config }: { config: NonNullable<AnalyticsData["trackingConfig"]> }) {
+function TrackingSettings({ config }: { config: NonNullable<AnalyticsSnapshot["trackingConfig"]> }) {
     const settings = [
         ["track-player-joins", "Joins and leaves"],
         ["track-player-versions", "Client versions"],
@@ -589,18 +519,4 @@ function formatTimestamp(value: ReactNode) {
 
 function formatAxisTime(value: unknown) {
     return formatTimestamp(String(value))
-}
-
-function normalizeClientBrand(brand?: string): string | null {
-    if (!brand) return null
-    const value = brand.toLowerCase().trim()
-    if (value.includes("lunar")) return "Lunar Client"
-    if (value.includes("badlion") || value.includes("blc")) return "Badlion Client"
-    if (value.includes("fabric")) return "Fabric"
-    if (value.includes("forge") || value.includes("fml")) return "Forge"
-    if (value.includes("quilt")) return "Quilt"
-    if (value.includes("labymod")) return "LabyMod"
-    if (value.includes("feather")) return "Feather"
-    if (value === "vanilla" || value === "minecraft" || value === "brand") return "Vanilla"
-    return brand
 }

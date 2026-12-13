@@ -4,7 +4,9 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
   throw 'This release smoke test is intended for a GitHub-hosted Windows runner.'
 }
 $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
-if ($version -ne '1.2.2') { throw 'Unexpected first release version' }
+if ($version -ne '1.2.3') { throw 'Unexpected release version' }
+git merge-base --is-ancestor 5290f6f0b89726e662b3f3988f61572497c6190f HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Release source does not include tested PR #15' }
 $archive = Join-Path $env:RUNNER_TEMP 'bach-0.11.5-windows-x64.zip'
 $dir = Join-Path $env:RUNNER_TEMP 'bach-cli'
 Invoke-WebRequest -Uri 'https://github.com/usebach/bach-installer/releases/download/v0.11.5/bach-0.11.5-windows-x64.zip' -OutFile $archive

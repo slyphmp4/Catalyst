@@ -1,5 +1,8 @@
+import { decorateNetworkRecords, isNetworkMember, assertNetworkTransactionClear, assertNetworkFileEditable } from "./velocity-network";
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
+import { ANALYTICS_FILE, analyticsRevision, readAnalyticsFile } from "./analytics-file";
+import { AnalyticsSnapshots } from "./analytics-snapshots";
 import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
 import { applyFabricLauncher } from "./fabric-loader-update";
 import { assertFabricModCompatibility } from "./fabric-mod-compatibility";
@@ -10,10 +13,9 @@ import fs from "fs/promises";
 import { createWriteStream, existsSync } from "fs";
 import https from "https";
 import crypto from "crypto";
-import archiver from "archiver";
-import AdmZip from "adm-zip";
 import {
   AnalyticsData,
+  GetAnalyticsSnapshotFn,
   CreateServerParams,
   CreateServerResult,
   FileEntry,
@@ -22,6 +24,9 @@ import {
   ServerRecord,
 } from "@shared/types";
 import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
+import { resolveVelocityDownload, downloadVelocityArtifact, type VelocityArtifact } from "./velocity-download";
+import { initializeVelocityConfig, readVelocityConnection, selectVelocityPort } from "./velocity-config";
+import { recommendVelocityHeapMB, velocityJavaMajor, velocityJavaArgs } from "@shared/velocity-policy";
 import {
   isPathWithin,
   resolveSafeServerPath,
@@ -81,33 +86,43 @@ export async function uninstallCatalystPlugin(serverPath: string): Promise<void>
   }
 }
 
-/**
- * Reads the analytics.json file written by the CatalystAnalytics plugin.
- * The file is located at <serverPath>/plugins/CatalystAnalytics/data/analytics.json
- */
+const snapshots = new AnalyticsSnapshots();
+
+async function analyticsSource(serverId: string): Promise<
+  { success: true; root: string } | { success: false; error: string }
+> {
+  const server = await getServer(serverId);
+  if (!server) return { success: false, error: "Server not found" };
+  if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
+  if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
+
+  const root = server.serverPath;
+  if (!existsSync(resolveSafeServerPath(root, ANALYTICS_FILE))) {
+    const jar = resolveSafeServerPath(root, "plugins/CatalystAnalytics.jar");
+    return { success: false, error: existsSync(jar) ? "no-data" : "plugin-missing" };
+  }
+  return { success: true, root };
+}
+
+export const getAnalyticsSnapshot: GetAnalyticsSnapshotFn = async (serverId, knownRevision) => {
+  try {
+    const source = await analyticsSource(serverId);
+    if (!source.success) return source;
+    return await snapshots.get(source.root, knownRevision);
+  } catch {
+    return { success: false, error: "read-error" };
+  }
+};
+
 export async function getAnalyticsData(
   serverId: string
 ): Promise<{ success: boolean; data?: AnalyticsData; error?: string }> {
   try {
-    const server = await getServer(serverId);
-    if (!server) {
-      return { success: false, error: "Server not found" };
-    }
-
-    if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
-    if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
-    const analyticsPath = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics/data/analytics.json");
-    if (!existsSync(analyticsPath)) {
-      const jar = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics.jar");
-      return { success: false, error: !existsSync(jar) ? "plugin-missing" : "no-data" };
-    }
-    const info = await assertRegularServerFile(analyticsPath);
-    if (info.size > 64 * 1024 * 1024) throw new Error("Analytics data exceeds size limit");
-    const content = await fs.readFile(analyticsPath, "utf-8");
-    const data = JSON.parse(content) as AnalyticsData;
-    return { success: true, data };
-  } catch (err) {
-    console.error("Failed to read analytics data:", err);
+    const source = await analyticsSource(serverId);
+    if (!source.success) return source;
+    const revision = await analyticsRevision(source.root);
+    return { success: true, data: await readAnalyticsFile(source.root, revision) };
+  } catch {
     return { success: false, error: "Failed to read analytics data" };
   }
 }
@@ -305,6 +320,7 @@ async function resolveFrameworkDownload(
   version: string,
   fabricLoaderSelection?: string
 ): Promise<FrameworkDownloadResult> {
+  if (framework === "Velocity") return resolveVelocityDownload(version);
   if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) {
     throw new Error("Invalid Minecraft release version");
   }
@@ -705,9 +721,10 @@ function downloadFile(
   });
 }
 
-function generateStartBat(ramMB: number, jarFile: string = "server.jar"): string {
+function generateStartBat(ramMB: number, jarFile: string = "server.jar", framework?: string): string {
   const safeJarFile = sanitizeDownloadFileName(jarFile);
   const safeRam = Math.max(256, Math.min(65536, Math.floor(Number(ramMB) || 1024)));
+  if (framework === "Velocity") return "@echo off\r\njava " + velocityJavaArgs(safeRam, safeJarFile).map(arg => arg === safeJarFile ? '"'+arg+'"' : arg).join(" ") + "\r\npause\r\n";
   const initialRam = Math.max(256, Math.min(safeRam, Math.floor(safeRam * 0.4)));
   return `@echo off\r\njava -Xms${initialRam}M -Xmx${safeRam}M -XX:+DisableExplicitGC -XX:+ParallelRefProcEnabled -XX:+PerfDisableSharedMem -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1HeapRegionSize=8M -XX:G1HeapWastePercent=5 -XX:G1MaxNewSizePercent=40 -XX:G1MixedGCCountTarget=4 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1NewSizePercent=30 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:G1ReservePercent=20 -XX:InitiatingHeapOccupancyPercent=15 -XX:MaxGCPauseMillis=200 -XX:MaxTenuringThreshold=1 -XX:SurvivorRatio=32 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true -jar "${safeJarFile}" nogui\r\npause\r\n`;
 }
@@ -722,7 +739,12 @@ export async function createServer(
     mainWindow.webContents.send("serverCreationProgress", progress);
   };
 
+  let createdDirectory: string | undefined;
+  let persisted = false;
   try {
+    const isProxy = params.framework === "Velocity";
+    const heap = isProxy ? recommendVelocityHeapMB() : clampRam(params.ramMB);
+    if (isProxy && getMaxRamMB() < heap) throw new Error("Insufficient host memory for Velocity");
     // 1. Create folder
     const folderName = sanitizeServerName(params.name);
     let serverDir = path.join(SERVERS_DIR, folderName);
@@ -745,7 +767,9 @@ export async function createServer(
     }
 
     sendProgress({ stage: "creating-folder", message: "Creating server folder...", percent: 5 });
-    await fs.mkdir(finalDir, { recursive: true });
+    await fs.mkdir(SERVERS_DIR, { recursive: true });
+    await fs.mkdir(finalDir, { recursive: false });
+    createdDirectory = finalDir;
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
@@ -754,7 +778,7 @@ export async function createServer(
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });
     try {
-        const javaVersion = await getRequiredJavaVersion(params.version);
+        const javaVersion = isProxy ? velocityJavaMajor(params.version) : await getRequiredJavaVersion(params.version);
         await ensureJavaInstalled(javaVersion, (stage, percent, downloaded, total) => {
             // Map Java setup to 12% - 20% range
             const overallPercent = 12 + (percent * 0.08);
@@ -782,7 +806,7 @@ export async function createServer(
       downloadInfo.jarFile === "server.jar" ? "server.jar" : downloadInfo.jarFile
     );
     const jarPath = path.join(finalDir, destFilename);
-    await downloadFile(downloadInfo.url, jarPath, (downloaded, total) => {
+    const onDownloadProgress = (downloaded: number, total: number) => {
       const downloadedMB = (downloaded / 1024 / 1024).toFixed(1);
       
       if (total > 0) {
@@ -811,13 +835,28 @@ export async function createServer(
           bytesTotal: 0,
         });
       }
-    }, downloadInfo.hashes);
+    };
+    if (isProxy) await downloadVelocityArtifact(downloadInfo as VelocityArtifact, jarPath, onDownloadProgress);
+    else await downloadFile(downloadInfo.url, jarPath, onDownloadProgress, downloadInfo.hashes);
+
+    if (isProxy) {
+      const used = new Set<number>();
+      for (const existing of await loadServerList()) {
+        if (existing.framework === "Velocity") {
+          try { used.add((await readVelocityConnection(existing.serverPath)).port); } catch { /* malformed config remains user-managed */ }
+        } else {
+          const properties = await getServerProperties(existing.serverPath);
+          used.add(Number(properties.find(p => p.key === "server-port")?.value ?? 25565));
+        }
+      }
+      await initializeVelocityConfig(finalDir, jarPath, await selectVelocityPort(used));
+    }
 
     // 4. Write start.bat
     sendProgress({ stage: "writing-files", message: "Creating start.bat...", percent: 85 });
     await fs.writeFile(
       path.join(finalDir, "start.bat"),
-      generateStartBat(clampRam(params.ramMB), destFilename),
+      generateStartBat(heap, destFilename, params.framework),
       "utf-8"
     );
 
@@ -840,12 +879,12 @@ export async function createServer(
       name: params.name,
       framework: params.framework,
       version: params.version,
-      ramMB: clampRam(params.ramMB),
+      ramMB: heap,
       status: "Offline",
-      players: "0/20",
+      players: isProxy ? "0/500" : "0/20",
       createdAt: new Date().toISOString(),
       serverPath: finalDir,
-      eulaAccepted: false,
+      eulaAccepted: isProxy,
       jarFile: destFilename,
       ...(params.framework === "Fabric" ? fabricVersionsFromJar(params.version, destFilename) : undefined),
       analyticsEnabled,
@@ -855,11 +894,14 @@ export async function createServer(
     sendProgress({ stage: "writing-files", message: "Saving server configuration...", percent: 95 });
     const servers = await loadServerList();
     servers.push(serverRecord);
+    // Once persistence begins, retain the directory if storage reports an uncertain result.
+    persisted = true;
     await saveServerList(servers);
 
     sendProgress({ stage: "done", message: "Server created successfully!", percent: 100 });
     return { success: true, server: serverRecord };
   } catch (err) {
+    if (createdDirectory && !persisted) await fs.rm(createdDirectory,{recursive:true,force:true}).catch(console.warn);
     const errorMessage = err instanceof Error ? err.message : "Unknown error occurred";
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };
@@ -918,7 +960,7 @@ export async function updateFabricLoader(
 }
 
 export async function getServers(): Promise<ServerRecord[]> {
-  return loadServerList();
+  return decorateNetworkRecords(await loadServerList());
 }
 
 export async function deleteServer(
@@ -933,6 +975,8 @@ export async function deleteServer(
       return { success: false, error: "Server not found" };
     }
 
+    await assertNetworkTransactionClear();
+    if (await isNetworkMember(serverId)) throw new Error("Detach the server from its Velocity network before deleting it");
     if (server.status !== "Offline" && server.status !== "Idle") {
       return { success: false, error: "Stop the server before deleting it" };
     }
@@ -951,7 +995,7 @@ export async function deleteServer(
 }
 
 export async function getServer(id: string): Promise<ServerRecord | null> {
-  const servers = await loadServerList();
+  const servers = await getServers();
   return servers.find((s) => s.id === id) || null;
 }
 
@@ -981,8 +1025,14 @@ export async function updateServerStatus(
 }
 
 export async function getServerProperties(
-  serverPath: string
+  serverPath: string, framework?: string
 ): Promise<ServerProperty[]> {
+  if (framework === "Velocity") {
+    try {
+      const config = await readVelocityConnection(serverPath);
+      return [{key:"server-ip",value:config.host},{key:"server-port",value:String(config.port)},{key:"max-players",value:String(config.advertisedPlayers)}];
+    } catch { return []; }
+  }
   const propsPath = path.join(serverPath, "server.properties");
   try {
     const content = await fs.readFile(propsPath, "utf-8");
@@ -1119,7 +1169,7 @@ export async function updateServerSettings(
       return { success: false, error: "Server not found" };
     }
 
-    if (settings.ramMB !== undefined) {
+    if (settings.ramMB !== undefined && server.framework !== "Velocity") {
       const safeRam = clampRam(settings.ramMB);
       server.ramMB = safeRam;
       // Update start.bat with new RAM
@@ -1147,7 +1197,7 @@ export async function updateServerSettings(
       server.name = settings.name;
     }
 
-    if (settings.analyticsEnabled !== undefined) {
+    if (settings.analyticsEnabled !== undefined && server.framework !== "Velocity") {
       server.analyticsEnabled = settings.analyticsEnabled;
       if (settings.analyticsEnabled) {
         await installCatalystPlugin(server.serverPath);
@@ -1274,6 +1324,7 @@ export async function writeServerFile(
     const server = servers.find((s) => s.id === serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
     let targetPath: string;
     try {
@@ -1309,6 +1360,7 @@ export async function deleteServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let targetPath: string;
       try {
@@ -1337,6 +1389,7 @@ export async function renameServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1363,7 +1416,8 @@ export async function renameServerFile(
       }
 
       try {
-          await renameWithoutOverwrite(oldPath, newPath);
+          await assertNetworkFileEditable(serverId, path.relative(serverRoot, newPath));
+      await renameWithoutOverwrite(oldPath, newPath);
           return { success: true };
       } catch (err) {
           const msg = err instanceof Error ? err.message : "Unknown error";
@@ -1382,6 +1436,7 @@ export async function copyServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1408,7 +1463,8 @@ export async function copyServerFile(
       }
 
       try {
-          await copyWithoutOverwrite(sourcePath, destPath);
+          await assertNetworkFileEditable(serverId, path.relative(serverRoot, destPath));
+      await copyWithoutOverwrite(sourcePath, destPath);
           return { success: true };
       } catch (err) {
           const msg = err instanceof Error ? err.message : "Unknown error";
@@ -1452,6 +1508,7 @@ export async function exportServer(
   }
 
   const outputPath = result.filePath;
+  const { default: archiver } = await import("archiver");
 
   return new Promise((resolve) => {
     const output = createWriteStream(outputPath);
@@ -1505,7 +1562,7 @@ export async function importServer(
 ): Promise<{ success: boolean; error?: string; server?: ServerRecord }> {
   let serverPath: string | null = null;
   try {
-    // Read the zip file
+    const { default: AdmZip } = await import("adm-zip");
     const zip = new AdmZip(zipPath);
     const zipEntries = zip.getEntries();
     if (zipEntries.length > MAX_IMPORT_ENTRIES) {
@@ -1565,11 +1622,12 @@ export async function importServer(
       version: manifest.server.mcVersion,
       framework: manifest.server.platform,
       serverPath,
-      ramMB: manifest.server.ramMB,
+      ramMB: manifest.server.platform === "Velocity" ? recommendVelocityHeapMB() : manifest.server.ramMB,
+      ...(manifest.server.platform === "Velocity" ? { eulaAccepted: true } : {}),
       status: "Offline",
       players: "0/20",
       createdAt: new Date().toISOString(),
-      jarFile: manifest.server.jarFile || "server.jar",
+      jarFile: manifest.server.jarFile || (manifest.server.platform === "Velocity" ? "velocity.jar" : "server.jar"),
       ...(manifest.server.platform === "Fabric" ? fabricVersionsFromJar(manifest.server.mcVersion, manifest.server.jarFile) : undefined),
     };
 
