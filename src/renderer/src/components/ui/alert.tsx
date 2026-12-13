@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/utils"
 
 const alertVariants = cva(
-  "relative w-full rounded-xl border border-border bg-card p-4 [&>svg~*]:pl-7 [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground",
+  "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-y-1 rounded-xl border border-border bg-card px-4 py-3.5 text-sm leading-5 [overflow-wrap:anywhere] [&>svg]:col-start-1 [&>svg]:row-start-1 [&>svg]:mr-3 [&>svg]:mt-0.5 [&>svg]:size-4",
   {
     variants: {
       variant: {
@@ -33,24 +33,24 @@ const Alert = React.forwardRef<
 Alert.displayName = "Alert"
 
 const AlertTitle = React.forwardRef<
-  HTMLParagraphElement,
+  HTMLHeadingElement,
   React.HTMLAttributes<HTMLHeadingElement>
 >(({ className, ...props }, ref) => (
   <h5
     ref={ref}
-    className={cn("mb-1 font-medium leading-none tracking-tight", className)}
+    className={cn("col-start-2 min-w-0 font-semibold leading-5", className)}
     {...props}
   />
 ))
 AlertTitle.displayName = "AlertTitle"
 
 const AlertDescription = React.forwardRef<
-  HTMLParagraphElement,
-  React.HTMLAttributes<HTMLParagraphElement>
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("text-sm [&_p]:leading-relaxed", className)}
+    className={cn("col-start-2 min-w-0 text-pretty text-sm leading-[1.5]", className)}
     {...props}
   />
 ))
@@ -62,7 +62,7 @@ const AlertAction = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("absolute right-4 top-4", className)}
+    className={cn("col-start-3 row-start-1 ml-3 self-center", className)}
     {...props}
   />
 ))

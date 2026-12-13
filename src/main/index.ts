@@ -69,6 +69,7 @@ import {
   getBackupStatus,
   isBackupInProgress,
   getAnalyticsData,
+  getAnalyticsSnapshot,
   getSystemInfo,
   getAppPreferences,
   updateAppPreferences,
@@ -183,7 +184,6 @@ function createWindow(): void {
     frame: false,
     show: false,
     autoHideMenuBar: true,
-    alwaysOnTop: true,
     backgroundColor: '#000000',
     vibrancy: "under-window",
     icon,
@@ -198,7 +198,8 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.on("ready-to-show", () => {
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.maximize();
     mainWindow.show();
   });
 
@@ -298,13 +299,11 @@ app.whenReady().then(() => {
   // Clean up interval on app quit
   app.on("will-quit", () => clearInterval(autoBackupInterval));
 
-  // Clean up stale "Online" statuses from previous session
+  // Reconcile stale statuses in parallel with loading the renderer.
   const mainWin = BrowserWindow.getAllWindows()[0];
-  if (mainWin) {
-    mainWin.webContents.once("did-finish-load", () => {
-      refreshServerStatuses(mainWin);
-    });
-  }
+  const initialStatuses = mainWin && refreshServerStatuses(mainWin).catch(error => {
+    console.error("Could not reconcile server statuses at startup", error);
+  });
 
   app.on("activate", function () {
     // On macOS it's common to re-create a window in the app when the
@@ -841,7 +840,10 @@ app.whenReady().then(() => {
     return removeNgrokAuthtoken();
   });
 
-  // Analytics IPC handler
+  handleTrusted("getAnalyticsSnapshot", (_event, serverId: string, knownRevision?: string) =>
+    getAnalyticsSnapshot(serverId, knownRevision)
+  );
+
   handleTrusted("getAnalyticsData", async (_event, serverId: string) => {
     return getAnalyticsData(serverId);
   });
@@ -851,16 +853,8 @@ app.whenReady().then(() => {
     return getSystemInfo();
   });
 
-  // Signal app readiness to renderer for splash screen dismissal.
-  // Actually wait for initial data to be loaded so the splash screen
-  // hides only when the dashboard has something to show.
   handleTrusted("app:ready", async () => {
-    try {
-      // Pre-load server list so the dashboard renders with data
-      await getServers();
-    } catch {
-      // Non-fatal — the dashboard will show an empty state
-    }
+    await initialStatuses;
     return { ready: true };
   });
 

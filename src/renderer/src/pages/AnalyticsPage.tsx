@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { motion } from 'motion/react'
 import { Activity } from 'lucide-react'
-import { AnalyticsTab } from '@/components/AnalyticsTab'
+import type { ServerRecord } from '@shared/types'
+// This route is already lazy. Avoid a second Suspense fallback before the first read.
+import { AnalyticsTab } from '@/components/DitherAnalyticsTab'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Select,
@@ -12,18 +13,23 @@ import {
 } from '@/components/ui/select'
 import { useServerStore } from '@/stores/serverStore'
 
+function defaultServer(servers: ServerRecord[]) {
+  const enabled = servers.filter(server => server.analyticsEnabled &&
+    (server.framework === 'Paper' || server.framework === 'Purpur'))
+  return enabled.find(server => server.status === 'Online') ?? enabled[0]
+    ?? servers.find(server => server.status === 'Online') ?? servers[0]
+}
+
 export function AnalyticsPage() {
   const servers = useServerStore(state => state.servers)
   const loaded = useServerStore(state => state.loaded)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  // Default to the first running server, otherwise the first server
+  // Keep the user's choice across status changes, but recover from a deleted selection.
+  const selectedServer = servers.find(server => server.id === selectedId) ?? defaultServer(servers)
   useEffect(() => {
-    if (!selectedId && servers.length > 0) {
-      const running = servers.find((server) => server.status === 'Online')
-      setSelectedId((running ?? servers[0]).id)
-    }
-  }, [servers, selectedId])
+    if (selectedServer && selectedServer.id !== selectedId) setSelectedId(selectedServer.id)
+  }, [selectedId, selectedServer])
 
   if (!loaded) {
     return (
@@ -49,13 +55,8 @@ export function AnalyticsPage() {
     )
   }
 
-  const selectedServer = servers.find((server) => server.id === selectedId)
-
   return (
-    <motion.div
-      initial={false}
-      className="mx-auto w-full max-w-[1200px] px-8 pb-10 pt-7"
-    >
+    <div className="mx-auto w-full max-w-[1200px] px-8 pb-10 pt-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight text-foreground">Analytics</h1>
@@ -63,7 +64,7 @@ export function AnalyticsPage() {
             Player activity and performance metrics per server
           </p>
         </div>
-        <Select value={selectedId ?? undefined} onValueChange={setSelectedId}>
+        <Select value={selectedServer?.id ?? ''} onValueChange={setSelectedId}>
           <SelectTrigger className="w-56">
             <SelectValue placeholder="Select a server" />
           </SelectTrigger>
@@ -82,7 +83,7 @@ export function AnalyticsPage() {
                             : 'status-dot-offline'
                     }`}
                   />
-                  {server.name}
+                  <span className="truncate">{server.name}</span>
                 </span>
               </SelectItem>
             ))}
@@ -95,6 +96,6 @@ export function AnalyticsPage() {
           <AnalyticsTab key={selectedServer.id} serverId={selectedServer.id} />
         ) : null}
       </div>
-    </motion.div>
+    </div>
   )
 }

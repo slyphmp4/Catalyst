@@ -4,7 +4,7 @@ on:
   push:
     branches: [feat/velocity-proxy]
   pull_request:
-    branches: [feat/velocity-proxy, fix/velocity-ngrok-linking]
+    branches: [feat/velocity-proxy, fix/velocity-ngrok-linking, perf/console-and-server-view]
 
 permissions:
   contents: read

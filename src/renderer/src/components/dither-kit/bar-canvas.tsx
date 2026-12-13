@@ -1,5 +1,6 @@
 "use client"
 
+import { bindCanvasFrames } from "./canvas-frames"
 import { useEffect, useMemo, useRef } from "react"
 import { useChart } from "./chart-context"
 import {
@@ -28,6 +29,8 @@ export function BarCanvas() {
   const ctx = useChart()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const bloomRef = useRef<HTMLCanvasElement>(null)
+  const wake = useRef<(() => void) | null>(null)
+  const hasBloom = ctx.bloom !== "off"
 
   const { width, height } = ctx.plot
   const { cols, rows } = backingSize(width, height)
@@ -60,6 +63,7 @@ export function BarCanvas() {
   useEffect(() => {
     state.current = ctx
     targetsRef.current = targets
+    wake.current?.()
   })
 
   useEffect(() => {
@@ -78,7 +82,7 @@ export function BarCanvas() {
 
     const reduce = prefersReducedMotion()
     const animate = state.current.animate && !reduce
-    const duration = state.current.animationDuration
+    const duration = Math.max(1, state.current.animationDuration)
     const fx = cols / Math.max(width, 1)
 
     // Eased grow factor for bar `i` at global progress `prog`.
@@ -127,7 +131,6 @@ export function BarCanvas() {
       })
     }
 
-    let raf = 0
     let animStart = 0
     let lastProg = -1
     let lastRevision = state.current.revision
@@ -138,18 +141,8 @@ export function BarCanvas() {
     let lastHover: number | null | undefined = Symbol() as never
 
     const draw = (now: number) => {
-      raf = requestAnimationFrame(draw)
       const s = state.current
       if (!s.ready) return
-      if (bloomCtx) {
-        const on =
-          s.bloom !== "off" &&
-          (!s.bloomOnHover || s.isMouseInChart || s.hovered)
-        if (on) {
-          bloomCtx.clearRect(0, 0, cols, rows)
-          bloomCtx.drawImage(canvas, 0, 0)
-        }
-      }
       if (s.revision !== lastRevision) {
         lastRevision = s.revision
         animStart = 0 // re-play the wave on data change / replay
@@ -189,11 +182,20 @@ export function BarCanvas() {
       if (!needsFill) return
       paint(prog)
       needsFill = false
+      if (bloomCtx) {
+        const on =
+          s.bloom !== "off" &&
+          (!s.bloomOnHover || s.isMouseInChart || s.hovered)
+        if (on) {
+          bloomCtx.clearRect(0, 0, cols, rows)
+          bloomCtx.drawImage(canvas, 0, 0)
+        }
+      }
+      return prog < 1 || intensity !== itTarget
     }
 
-    raf = requestAnimationFrame(draw)
-    return () => cancelAnimationFrame(raf)
-  }, [cols, rows, width])
+    return bindCanvasFrames(canvas, wake, draw)
+  }, [cols, rows, width, hasBloom])
 
   const bloomActive = ctx.bloomOnHover
     ? ctx.isMouseInChart || ctx.hovered
@@ -213,15 +215,17 @@ export function BarCanvas() {
         className="pointer-events-none absolute"
         style={{ ...pos, imageRendering: "pixelated" }}
       />
-      <canvas
-        ref={bloomRef}
-        className="pointer-events-none absolute"
-        style={{
-          ...pos,
-          transition: "opacity 220ms ease",
-          ...(bloom ?? { opacity: 0 }),
-        }}
-      />
+      {hasBloom && (
+        <canvas
+          ref={bloomRef}
+          className="pointer-events-none absolute"
+          style={{
+            ...pos,
+            transition: "opacity 220ms ease",
+            ...(bloom ?? { opacity: 0 }),
+          }}
+        />
+      )}
     </>
   )
 }

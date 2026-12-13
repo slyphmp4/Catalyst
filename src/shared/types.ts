@@ -520,3 +520,21 @@ export type AnalyticsData = {
 };
 
 export type GetAnalyticsDataFn = (serverId: string) => Promise<{ success: boolean; data?: AnalyticsData; error?: string }>;
+
+// Display-only payload. Keep the full plugin data contract available to existing consumers.
+export type AnalyticsSnapshot = Pick<AnalyticsData,
+  "overview" | "tps" | "mspt" | "memory" | "timeline" | "clients" | "trackingConfig" | "lastUpdated"
+> & {
+  profileCount: number;
+  players: Pick<AnalyticsData["players"][number],
+    "uuid" | "name" | "online" | "clientVersion" | "totalPlayTimeSeconds"
+  >[];
+};
+
+export type AnalyticsSnapshotResult =
+  | { success: true; revision: string; data: AnalyticsSnapshot; unchanged?: false }
+  | { success: true; revision: string; unchanged: true }
+  | { success: false; error: string };
+
+export type GetAnalyticsSnapshotFn = (serverId: string, knownRevision?: string) => Promise<AnalyticsSnapshotResult>;
+
