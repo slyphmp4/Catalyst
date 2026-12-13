@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish verified Catalyst v1.2.2
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2') && 'release' || 'checks' }}
+  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)) && 'release' || 'checks' }}
   cancel-in-progress: true
 
 jobs:
@@ -103,11 +108,11 @@ jobs:
         run: npx --no-install electron-builder --win --dir --publish never
 
       - name: Build and verify Catalyst installer
-        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
         shell: pwsh
         run: ./scripts/build-release.ps1
       - name: Upload verified release files
-        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: catalyst-windows-release
@@ -118,7 +123,7 @@ jobs:
   publish:
     name: Publish verified Catalyst release
     needs: verify
-    if: github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+    if: github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.head_commit.message == 'release-v1.2.2') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
