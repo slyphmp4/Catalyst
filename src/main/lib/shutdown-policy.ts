@@ -11,6 +11,6 @@ export function shouldConfirmClose(
   return preferences.askBeforeClose && runningServerCount > 0;
 }
 
-export function buildGracefulStopCommands(): string[] {
-  return [SAVE_ALL_FLUSH_COMMAND, STOP_COMMAND];
+export function buildGracefulStopCommands(ready = true): string[] {
+  return ready ? [SAVE_ALL_FLUSH_COMMAND, STOP_COMMAND] : [STOP_COMMAND];
 }

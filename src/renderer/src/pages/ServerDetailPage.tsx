@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
+import { FabricLoaderSettings } from "@/components/FabricLoaderSettings"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -40,6 +41,8 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { DitherMetricTile } from "@/components/DitherMetricTile"
+import { formatBytes } from "@/utils/format-bytes"
+import { supportsServer, serverEnvironmentLabel } from "@shared/modrinth-server-policy"
 import {
     Tooltip,
     TooltipContent,
@@ -93,6 +96,7 @@ import type {
     ModrinthProjectType,
     ModrinthProjectDetails,
     ModrinthVersionOption,
+    FabricInstallPreview,
     ModrinthGalleryImage,
     BackupEntry,
     NgrokStatus,
@@ -974,10 +978,15 @@ export function ServerDetailPage() {
     const [modrinthGalleryPreview, setModrinthGalleryPreview] = useState<ModrinthGalleryImage | null>(null)
     const [modrinthInstallOpen, setModrinthInstallOpen] = useState(false)
     const [modrinthInstallTarget, setModrinthInstallTarget] = useState<ModrinthInstallTarget | null>(null)
+    const [fabricPreview, setFabricPreview] = useState<{ key: string; plan: FabricInstallPreview } | null>(null)
+    const [fabricPreviewBusy, setFabricPreviewBusy] = useState(false)
+    const [fabricPreviewError, setFabricPreviewError] = useState("")
     const [modrinthVersions, setModrinthVersions] = useState<ModrinthVersionOption[]>([])
     const [modrinthVersionsLoading, setModrinthVersionsLoading] = useState(false)
     const [modrinthVersionsError, setModrinthVersionsError] = useState<string | null>(null)
     const [selectedModrinthVersionId, setSelectedModrinthVersionId] = useState<string>("")
+    const fabricPreviewKey = JSON.stringify([id, server?.version, server?.fabricLoaderVersion, modrinthInstallTarget?.projectId, selectedModrinthVersionId])
+    const currentFabricPreview = fabricPreview?.key === fabricPreviewKey ? fabricPreview.plan : null
     const [showModrinthAlternates, setShowModrinthAlternates] = useState(false)
     const modrinthDetailCacheRef = useRef(new Map<string, ModrinthProjectDetails>())
     const modrinthDetailRequestsRef = useRef(new Map<string, Promise<ModrinthProjectDetails>>())
@@ -997,9 +1006,9 @@ export function ServerDetailPage() {
     const [diskUsageLoading, setDiskUsageLoading] = useState(false)
     const [overviewHistory, setOverviewHistory] = useState<Array<{
         players: number
-        memory: number
+        memory: number | null
         tps: number
-        storage: number
+        storage: number | null
     }>>([])
 
     // Track all auto-clearing timeouts so they can be cleaned up on unmount
@@ -1019,7 +1028,7 @@ export function ServerDetailPage() {
         return t
     }, [])
 
-    const currentStatus = storeServer?.status ?? server?.status ?? "Offline"
+    const currentStatus = stopping ? "Stopping" : (storeServer?.status ?? server?.status ?? "Offline")
     const isStarting = currentStatus === "Starting"
     const isOnline = currentStatus === "Online"
     const isStopping = currentStatus === "Stopping"
@@ -1331,10 +1340,11 @@ export function ServerDetailPage() {
         setStarting(true)
         setError(null)
         setServer((prev) => prev ? { ...prev, status: "Starting" } : prev)
+        useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
         const result = await window.context.startServer(id)
         if (!result.success) {
-            setError(result.error || "Failed to start server")
-            setServer((prev) => prev ? { ...prev, status: "Offline" } : prev)
+            if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
+            await refreshServers()
         } else if (withNgrok) {
             // Start ngrok tunnel after server starts
             const port = properties.find(p => p.key === "server-port")?.value || "25565"
@@ -1467,6 +1477,7 @@ export function ServerDetailPage() {
         setError(null)
         setStats(null)
         setServer((prev) => prev ? { ...prev, status: "Stopping", players: getOfflinePlayersString(prev.players) } : prev)
+        useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
         const result = await window.context.stopServer(id)
         if (!result.success) {
             setError(result.error || "Failed to stop server")
@@ -1742,7 +1753,7 @@ export function ServerDetailPage() {
                 offset: page * 20,
                 sort: modrinthSort,
             })
-            setModrinthResults(result.hits)
+            setModrinthResults(result.hits.filter(hit => modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)))
             setModrinthTotalHits(result.totalHits)
         } catch (err) {
             const msg = err instanceof Error ? err.message : "Search failed"
@@ -1759,7 +1770,7 @@ export function ServerDetailPage() {
         }
     }, [activeTab, modrinthContext, modrinthResults.length, modrinthLoading, modrinthQuery, handleSearchModrinth])
 
-    const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string) => {
+    const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string, approvedPlan?: string) => {
         if (!id || !modrinthContext || !server) return
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: true }))
         const result = await window.context.installModrinthProject(id, {
@@ -1768,13 +1779,15 @@ export function ServerDetailPage() {
             loader: modrinthContext.loader,
             gameVersion: server.version,
             versionId,
+            approvedPlan,
             title: target.title,
             slug: target.slug,
             iconUrl: target.iconUrl,
         })
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: false }))
         if (!result.success) {
-            setError(result.error || "Failed to install")
+            if (server.framework === "Fabric") setFabricPreviewError(result.error || "Failed to install")
+            else setError(result.error || "Failed to install")
             return
         }
         setModrinthInstallOpen(false)
@@ -1790,6 +1803,8 @@ export function ServerDetailPage() {
         }
         setModrinthDetailOpen(false)
         setModrinthInstallTarget(target)
+        setFabricPreview(null)
+        setFabricPreviewError("")
         setModrinthInstallOpen(true)
         setModrinthVersions([])
         setSelectedModrinthVersionId("")
@@ -1825,12 +1840,37 @@ export function ServerDetailPage() {
     }
 
     const handleConfirmModrinthInstall = async () => {
-        if (!modrinthInstallTarget || !selectedModrinthVersionId) return
+        if (!modrinthInstallTarget || !selectedModrinthVersionId || !id || !server || !modrinthContext) return
+        if (server.framework === "Fabric") {
+            if (server.status !== "Offline" || fabricPreviewBusy) return
+            if (!currentFabricPreview) {
+                setFabricPreviewBusy(true)
+                setFabricPreviewError("")
+                try {
+                    const plan = await window.context.previewFabricInstall(id, {
+                        projectId: modrinthInstallTarget.projectId, projectType: "mod", loader: "fabric",
+                        gameVersion: server.version, versionId: selectedModrinthVersionId,
+                    })
+                    setFabricPreview({ key: fabricPreviewKey, plan })
+                } catch (error) {
+                    setFabricPreviewError(error instanceof Error ? error.message : "Could not resolve dependencies")
+                } finally { setFabricPreviewBusy(false) }
+                return
+            }
+            const token = currentFabricPreview.token
+            setFabricPreview(null)
+            await performInstallModrinth(modrinthInstallTarget, selectedModrinthVersionId, token)
+            return
+        }
         await performInstallModrinth(modrinthInstallTarget, selectedModrinthVersionId)
     }
 
     const handleUpdateModrinth = async (entry: ModrinthInstallEntry) => {
         if (!id || !modrinthContext || !server) return
+        if (server.framework === "Fabric") {
+            await handleOpenModrinthInstall(entry)
+            return
+        }
         setModrinthUpdating((prev) => ({ ...prev, [entry.projectId]: true }))
         const result = await window.context.updateModrinthInstall(id, {
             projectId: entry.projectId,
@@ -2020,21 +2060,6 @@ export function ServerDetailPage() {
         return `${ramMB} MB`
     }
 
-    const formatBytes = (bytes: number) => {
-        if (bytes >= 1073741824) { // GB
-            const gb = bytes / 1073741824
-            return gb % 1 === 0 ? `${gb} GB` : `${gb.toFixed(2)} GB`
-        }
-        if (bytes >= 1048576) { // MB
-            const mb = bytes / 1048576
-            return mb % 1 === 0 ? `${mb} MB` : `${mb.toFixed(1)} MB`
-        }
-        if (bytes >= 1024) { // KB
-            return `${(bytes / 1024).toFixed(1)} KB`
-        }
-        return `${bytes} B`
-    }
-
     const filteredProperties = useMemo(() => {
         const needle = propsFilter.trim().toLowerCase()
         const visible: Array<{ prop: ServerProperty; index: number }> = []
@@ -2058,11 +2083,9 @@ export function ServerDetailPage() {
 
     const liveStats = storeStats ?? stats ?? null
     const memoryMax = liveStats?.memoryMaxMB ?? server?.ramMB ?? null
-    const memoryUsed = liveStats?.memoryUsedMB ?? null
-    const memoryPercent =
-        memoryUsed != null && memoryMax
-            ? Math.min(100, Math.max(0, Math.round((memoryUsed / memoryMax) * 100)))
-            : null
+    const processMemory = liveStats?.processMemoryMB ?? null
+    const heapMemory = liveStats?.memoryUsedMB ?? null
+    const memoryUsed = processMemory ?? heapMemory
     useEffect(() => {
         setOverviewHistory([])
     }, [id])
@@ -2071,14 +2094,14 @@ export function ServerDetailPage() {
         if (!isOnline || !liveStats) return
         const point = {
             players: liveStats.playerCount,
-            memory: memoryPercent ?? 0,
+            memory: memoryUsed,
             tps: liveStats.tps ?? 0,
-            storage: diskUsage ?? 0,
+            storage: diskUsage,
         }
         setOverviewHistory((current) => (
             [...current, point].slice(-36)
         ))
-    }, [diskUsage, isOnline, liveStats, memoryPercent])
+    }, [diskUsage, isOnline, liveStats, memoryUsed])
 
     const recommendedModrinthVersion = useMemo(
         () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.version) : undefined),
@@ -2184,10 +2207,15 @@ export function ServerDetailPage() {
                                         </Button>
                                     </>
                                 ) : isStarting ? (
-                                    <Button variant="outline" size="sm" disabled>
-                                        <Spinner className="mr-1.5 h-3.5 w-3.5" />
-                                        Starting...
-                                    </Button>
+                                    <>
+                                        <Button variant="outline" size="sm" disabled>
+                                            <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                            Starting...
+                                        </Button>
+                                        <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
+                                            <Square className="h-3.5 w-3.5 mr-1.5" /> Stop startup
+                                        </Button>
+                                    </>
                                 ) : isStopping ? (
                                     <Button variant="outline" size="sm" disabled>
                                         <Spinner className="mr-1.5 h-3.5 w-3.5" />
@@ -2208,7 +2236,7 @@ export function ServerDetailPage() {
                             </Badge>
                             <Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground">
                                 <Layers className="h-3 w-3" />
-                                {server.framework} {server.version}
+                                {server.framework} {server.framework === "Fabric" ? (server.fabricLoaderVersion || "Loader unknown") : server.version}
                             </Badge>
                             <Badge
                                 variant="outline"
@@ -2277,22 +2305,20 @@ export function ServerDetailPage() {
                         />
                         <DitherMetricTile
                             label="Memory usage"
-                            value={isOnline && memoryPercent != null ? memoryPercent : "-"}
-                            suffix={isOnline && memoryPercent != null ? "%" : undefined}
-                            detail={
-                                isOnline && memoryUsed != null
-                                    ? memoryUsed + " MB / " + (memoryMax ?? "?") + " MB"
-                                    : formatRam(server.ramMB) + " heap limit"
-                            }
-                            data={overviewHistory.map((point) => point.memory)}
+                            value={isOnline && memoryUsed != null ? formatRam(memoryUsed) : "-"}
+                            detail={isOnline && memoryUsed != null
+                                ? (processMemory != null ? "Process RAM · " : "JVM heap · ") + formatRam(memoryMax ?? server.ramMB) + " heap limit"
+                                : isOnline ? "Waiting for memory sample" : formatRam(server.ramMB) + " heap limit"}
+                            data={overviewHistory.map((point) => point.memory).filter((value): value is number => value != null)}
+                            trendFormatter={formatRam}
                             color="purple"
                             trendIntent="lower"
                         />
                         <DitherMetricTile
                             label="Tick rate"
                             value={isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
-                            suffix="TPS"
-                            detail="20.0 is ideal"
+                            suffix={liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
+                            detail={liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
                             data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
                             color="green"
                             precision={1}
@@ -2302,7 +2328,9 @@ export function ServerDetailPage() {
                             label="Storage"
                             value={diskUsage !== null ? formatBytes(diskUsage) : diskUsageLoading ? "..." : "-"}
                             detail="Server files on disk"
-                            data={overviewHistory.map((point) => point.storage)}
+                            data={overviewHistory.map((point) => point.storage).filter((value): value is number => value != null)}
+                            trendFormatter={formatBytes}
+                            trendThreshold={1024}
                             showChart={false}
                             trendIntent="neutral"
                         />
@@ -2746,9 +2774,7 @@ export function ServerDetailPage() {
                                                                 <Badge variant="outline" className="flex items-center gap-1.5 border-border bg-muted text-muted-foreground hover:bg-muted/80 px-2 py-0.5 font-normal">
                                                                     <Globe className="h-3 w-3" />
                                                                     <span>
-                                                                        {hit.clientSide === 'required' && hit.serverSide === 'required' ? 'Client & Server' :
-                                                                         hit.clientSide === 'required' ? 'Client' :
-                                                                         hit.serverSide === 'required' ? 'Server' : 'Client or Server'}
+                                                                        {serverEnvironmentLabel(hit.clientSide, hit.serverSide)}
                                                                     </span>
                                                                 </Badge>
                                                             )}
@@ -3352,6 +3378,13 @@ export function ServerDetailPage() {
                                 </AlertAction>
                              </Alert>
                         </div>
+                    )}
+
+                    {server.framework === "Fabric" && (
+                        <FabricLoaderSettings key={server.id} server={server} onUpdated={async () => {
+                            setServer(await window.context.getServer(server.id))
+                            await refreshServers()
+                        }} />
                     )}
 
                     {/* Section: General */}
@@ -4087,6 +4120,28 @@ export function ServerDetailPage() {
                         )}
                     </div>
 
+                    {server.framework === "Fabric" && <div className="mt-3 space-y-2">
+                        {server.status !== "Offline" && <p className="text-sm text-muted-foreground">Stop the server to install or change mods.</p>}
+                        {fabricPreviewError && <Alert variant="destructive"><AlertDescription>{fabricPreviewError}</AlertDescription></Alert>}
+                        {currentFabricPreview && <div className="rounded-lg border border-border p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-sm font-medium">Required dependencies</p>
+                                <Badge variant="outline">{currentFabricPreview.dependencies.length}</Badge>
+                            </div>
+                            {currentFabricPreview.dependencies.length === 0 ? (
+                                <p className="text-xs text-muted-foreground">No additional dependencies required.</p>
+                            ) : (
+                                <div className="max-h-40 overflow-auto space-y-2">
+                                    {currentFabricPreview.dependencies.map(item => <div key={item.projectId} className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="min-w-0 break-words">{item.title} · {item.versionNumber}</span>
+                                        <Badge variant="outline">{item.action === "keep" ? "Already installed" : item.action === "replace" ? "Replace" : "Install"}</Badge>
+                                    </div>)}
+                                </div>
+                            )}
+                            {currentFabricPreview.warnings.map((warning, index) => <p key={index} className="text-xs text-yellow-400 break-words">{warning}</p>)}
+                            <p className="text-xs text-muted-foreground">Downloaded JARs and the resulting mod set passed preflight. Compatibility is checked again before installation.</p>
+                        </div>}
+                    </div>}
                     <div className="mt-6 flex justify-end gap-2">
                         <Button variant="outline" onClick={() => setModrinthInstallOpen(false)}>
                             Cancel
@@ -4097,7 +4152,8 @@ export function ServerDetailPage() {
                                 !selectedModrinthVersionId ||
                                 !modrinthInstallTarget ||
                                 !!modrinthVersionsError ||
-                                modrinthVersionsLoading ||
+                                modrinthVersionsLoading || fabricPreviewBusy ||
+                                (server.framework === "Fabric" && server.status !== "Offline") ||
                                 !!(modrinthInstallTarget && modrinthInstalling[modrinthInstallTarget.projectId])
                             }
                         >
@@ -4106,7 +4162,7 @@ export function ServerDetailPage() {
                             ) : (
                                 <Download className="mr-2 h-4 w-4" />
                             )}
-                            {selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
+                            {server.framework === "Fabric" ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>
                     </div>
                 </DialogContent>

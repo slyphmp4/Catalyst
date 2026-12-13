@@ -4,6 +4,11 @@ import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, ty
 import { pathToFileURL } from "url";
 import { isTrustedRendererUrl } from "./lib/renderer-trust";
 import { listServerVersions } from "./lib/server-version-catalog";
+import { fabricLoaderService } from "./lib/fabric-loader-service";
+import { previewFabricInstall } from "./lib/modrinth";
+import { getRequiredJavaVersion } from "./lib/java-manager";
+import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
+import { updateFabricLoader } from "./lib/server-manager";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
 
@@ -379,6 +384,11 @@ app.whenReady().then(() => {
 
   // Server management IPC
   handleTrusted("listServerVersions", (_event, platform: string) => listServerVersions(platform));
+  handleTrusted("listFabricLoaders", (_event, version: string) => fabricLoaderService.list(version));
+  handleTrusted("updateFabricLoader", (_event, id: string, selection: string) => {
+    if (typeof id !== "string" || typeof selection !== "string") return { success: false, error: "Invalid Fabric update request" };
+    return updateFabricLoader(id, selection, () => isRunning(id) || isBackupInProgress(id));
+  });
 
   handleTrusted("createServer", async (_event, params: CreateServerParams) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];
@@ -587,6 +597,19 @@ app.whenReady().then(() => {
     return listModrinthInstalls(server.serverPath, projectType);
   });
 
+  handleTrusted("previewFabricInstall", async (_event, id: string, request) => {
+    const release = acquireServerLifecycleLock(id);
+    if (!release) throw new Error("Another server operation is in progress");
+    try {
+      const server = await getServer(id);
+      if (!server || server.framework !== "Fabric" || !server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
+      if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
+      if (!request || request.projectType !== "mod") throw new Error("Invalid Fabric mod request");
+      const runtime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
+      return await previewFabricInstall(server.serverPath, { ...request, loader: "fabric", gameVersion: server.version }, runtime);
+    } finally { release(); }
+  });
+
   handleTrusted("installModrinthProject", async (_event, id: string, request) => {
     const release = acquireServerLifecycleLock(id);
     if (!release) return { success: false, error: "Another server operation is in progress" };
@@ -594,6 +617,14 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Fabric") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
+        if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
+        if (!server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
+        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
+        request = { ...request, loader: "fabric", gameVersion: server.version };
+        return await installModrinthProject(server.serverPath, request, runtime);
+      }
       return await installModrinthProject(server.serverPath, request);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -607,6 +638,14 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, updated: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Fabric") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
+        if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
+        if (!server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
+        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
+        request = { ...request, loader: "fabric", gameVersion: server.version };
+        return await updateModrinthInstall(server.serverPath, request, runtime);
+      }
       return await updateModrinthInstall(server.serverPath, request);
     } catch (error) {
       return { success: false, updated: false, error: error instanceof Error ? error.message : String(error) };

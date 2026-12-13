@@ -128,6 +128,8 @@ export type ServerRecord = {
   serverPath: string;
   eulaAccepted?: boolean;
   jarFile?: string;
+  fabricLoaderVersion?: string;
+  fabricInstallerVersion?: string;
   javaPath?: string;
   priority?: ProcessPriority;
   backupConfig?: BackupConfig;
@@ -160,10 +162,16 @@ export type FileEntry = {
 
 export type ServerVersionCatalog = { versions: string[]; stale: boolean };
 
+// A concrete version is validated against the selected Minecraft release by the main process.
+export type FabricLoaderSelection = string;
+export type FabricVersionOption = { version: string; stable: boolean };
+export type FabricLoaderCatalog = { versions: FabricVersionOption[]; stale: boolean };
+
 export type CreateServerParams = {
   name: string;
   framework: string;
   version: string;
+  fabricLoaderSelection?: FabricLoaderSelection;
   ramMB: number;
   enableAnalytics?: boolean;
 };
@@ -197,8 +205,12 @@ export type ServerStatusUpdate = {
 export type ServerStats = {
   serverId: string;
   tps: number | null;
+  tpsSource?: "measured" | "estimated";
+  /** JVM heap usage, when reported by the server. */
   memoryUsedMB: number | null;
   memoryMaxMB: number | null;
+  /** Resident Java process memory (RSS / Windows working set), not heap usage. */
+  processMemoryMB?: number | null;
   onlinePlayers: string[];
   playerCount: number;
   maxPlayers: number;
@@ -250,9 +262,19 @@ export type ModrinthInstallRequest = {
   loader?: string;
   gameVersion?: string;
   versionId?: string;
+  approvedPlan?: string;
   title?: string;
   slug?: string;
   iconUrl?: string;
+};
+
+export type FabricInstallPlanEntry = { projectId: string; versionId: string; title: string; versionNumber: string; action: "install" | "replace" | "keep" };
+
+export type FabricInstallPreview = {
+  token: string;
+  selected: FabricInstallPlanEntry;
+  dependencies: FabricInstallPlanEntry[];
+  warnings: string[];
 };
 
 export type ModrinthVersionOption = {

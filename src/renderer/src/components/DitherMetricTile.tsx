@@ -13,6 +13,8 @@ type DitherMetricTileProps = {
     color?: DitherColor
     showChart?: boolean
     precision?: number
+    trendFormatter?: (delta: number) => string
+    trendThreshold?: number
     trendIntent?: TrendIntent
     className?: string
 }
@@ -26,6 +28,8 @@ export function DitherMetricTile({
     color = "blue",
     showChart = true,
     precision = 0,
+    trendFormatter,
+    trendThreshold,
     trendIntent = "higher",
     className = "",
 }: DitherMetricTileProps) {
@@ -37,7 +41,7 @@ export function DitherMetricTile({
             : [0, 0]
     const comparisonIndex = Math.max(0, chartData.length - 12)
     const delta = chartData[chartData.length - 1] - chartData[comparisonIndex]
-    const changeThreshold = precision === 0 ? 0.5 : 0.05
+    const changeThreshold = trendThreshold ?? (precision === 0 ? 0.5 : 0.05)
     const hasVariation = samples.length >= 3
         && samples.some((sample) => Math.abs(sample - samples[0]) >= changeThreshold)
     const shouldRenderChart = showChart && hasVariation
@@ -77,7 +81,7 @@ export function DitherMetricTile({
                     {hasTrend && (
                         <span className={"inline-flex shrink-0 items-center gap-0.5 font-data text-[11px] font-medium tabular-nums " + trendClass}>
                             <TrendIcon className="h-3 w-3" strokeWidth={2.25} />
-                            {Math.abs(delta).toFixed(precision)}
+                            {trendFormatter ? trendFormatter(Math.abs(delta)) : Math.abs(delta).toFixed(precision)}
                         </span>
                     )}
                 </div>

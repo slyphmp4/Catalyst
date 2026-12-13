@@ -79,6 +79,10 @@ try {
     // Server management
     listServerVersions: (platform: string): Promise<import("@shared/types").ServerVersionCatalog> =>
       ipcRenderer.invoke("listServerVersions", platform),
+    listFabricLoaders: (version: string): Promise<import("@shared/types").FabricLoaderCatalog> =>
+      ipcRenderer.invoke("listFabricLoaders", version),
+    updateFabricLoader: (id: string, selection: string): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke("updateFabricLoader", id, selection),
     createServer: (params: Parameters<CreateServerFn>[0]) =>
       ipcRenderer.invoke("createServer", params),
     getServers: () => ipcRenderer.invoke("getServers"),
@@ -167,6 +171,8 @@ try {
       projectType: ModrinthProjectType
     ): Promise<ModrinthInstallEntry[]> =>
       ipcRenderer.invoke("listModrinthInstalls", serverId, projectType),
+    previewFabricInstall: (serverId: string, request: import("@shared/types").ModrinthInstallRequest): Promise<import("@shared/types").FabricInstallPreview> =>
+      ipcRenderer.invoke("previewFabricInstall", serverId, request),
     installModrinthProject: (
       serverId: string,
       request: ModrinthInstallRequest

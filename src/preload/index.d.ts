@@ -89,6 +89,8 @@ declare global {
       onWindowStateChanged: OnWindowStateChangedFn;
       onResizeStep: OnResizeStepFn;
       listServerVersions: (platform: string) => Promise<import("@shared/types").ServerVersionCatalog>;
+      listFabricLoaders: (version: string) => Promise<import("@shared/types").FabricLoaderCatalog>;
+      updateFabricLoader: (id: string, selection: string) => Promise<{ success: boolean; error?: string }>;
       createServer: CreateServerFn;
       getServers: GetServersFn;
       getServer: GetServerFn;
@@ -125,6 +127,7 @@ declare global {
       getModrinthProject: GetModrinthProjectFn;
       listModrinthVersions: ListModrinthVersionsFn;
       listModrinthInstalls: ListModrinthInstallsFn;
+      previewFabricInstall: (id: string, request: import("@shared/types").ModrinthInstallRequest) => Promise<import("@shared/types").FabricInstallPreview>;
       installModrinthProject: InstallModrinthProjectFn;
       updateModrinthInstall: UpdateModrinthInstallFn;
       removeModrinthInstall: RemoveModrinthInstallFn;

@@ -50,6 +50,7 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
     const [data, setData] = useState<AnalyticsData | null>(null)
     const [loading, setLoading] = useState(true)
     const [noData, setNoData] = useState(false)
+    const [issue, setIssue] = useState("no-data")
     const [serverOffline, setServerOffline] = useState(false)
     const [showSettings, setShowSettings] = useState(false)
     const lastDataRef = useRef<AnalyticsData | null>(null)
@@ -65,12 +66,15 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
                 lastDataRef.current = result.data
                 setNoData(false)
                 setServerOffline(false)
-            } else if (result.error === "no-data") {
+            } else {
+                setIssue(result.error || "read-error")
                 if (lastDataRef.current) setServerOffline(true)
                 else setNoData(true)
             }
         } catch {
+            setIssue("read-error")
             if (lastDataRef.current) setServerOffline(true)
+            else setNoData(true)
         } finally {
             requestInFlightRef.current = false
             setLoading(false)
@@ -110,13 +114,13 @@ export function AnalyticsTab({ serverId }: AnalyticsTabProps) {
                         <BarChart3 className="h-5 w-5" />
                     </div>
                     <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-primary">
-                        Analytics is armed
+                        Analytics
                     </p>
-                    <h3 className="mt-2 text-2xl font-semibold tracking-tight">Waiting for the first signal</h3>
+                    <h3 className="mt-2 text-2xl font-semibold tracking-tight">{issue === "analytics-disabled" ? "Analytics disabled" : issue === "unsupported-platform" ? "Analytics not supported" : issue === "plugin-missing" ? "Analytics plugin missing" : issue === "no-data" ? "Waiting for analytics data" : "Could not read analytics"}</h3>
                     <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                        Start the server once. Catalyst Analytics will begin filling this workspace with player,
-                        performance, and activity data automatically.
+                        {issue === "analytics-disabled" ? "Analytics was not enabled for this server." : issue === "unsupported-platform" ? "The analytics plugin currently supports Paper and Purpur only." : issue === "plugin-missing" ? "Restart the server to install the bundled plugin. Check the console if installation fails." : issue === "no-data" ? "The plugin has not written its first data file. Allow at least 30 seconds after startup and check the console for CatalystAnalytics errors." : "Check the server console and analytics data file."}
                     </p>
+                    <Button className="mt-4 self-start" variant="outline" size="sm" onClick={() => void loadData()}><RefreshCw className="mr-2 h-4 w-4" />Retry</Button>
                 </div>
             </div>
         )

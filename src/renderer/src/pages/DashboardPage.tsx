@@ -110,9 +110,11 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
             : parsePlayers(server.players)
         : { current: 0, max: 0 }
 
-    const memUsed = online ? (stats?.memoryUsedMB ?? null) : null
+    const processMemory = online ? (stats?.processMemoryMB ?? null) : null
+    const heapMemory = online ? (stats?.memoryUsedMB ?? null) : null
+    const memUsed = processMemory ?? heapMemory
     const memMax = stats?.memoryMaxMB ?? server.ramMB
-    const memPercent = memUsed !== null && memMax > 0 ? Math.min(100, (memUsed / memMax) * 100) : 0
+    const memPercent = heapMemory !== null && memMax > 0 ? Math.min(100, (heapMemory / memMax) * 100) : 0
     const tps = online ? (stats?.tps ?? null) : null
 
     const handleToggle = (event: React.MouseEvent) => {
@@ -173,16 +175,16 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
                 {memUsed !== null ? (
                     <>
                         <div className="font-data text-[12px] text-foreground">
-                            {formatRam(Math.round(memUsed))} / {formatRam(memMax)}
+                            {formatRam(Math.round(memUsed))} {processMemory != null ? "RSS" : "/ " + formatRam(memMax)}
                         </div>
-                        <div className="mt-1.5 h-1 w-full max-w-[110px] overflow-hidden rounded-full bg-muted">
+                        {heapMemory != null && <div className="mt-1.5 h-1 w-full max-w-[110px] overflow-hidden rounded-full bg-muted">
                             <motion.div
                                 className="h-full w-full origin-left rounded-full bg-primary"
                                 initial={false}
                                 animate={{ scaleX: Math.max(0, Math.min(memPercent, 100)) / 100 }}
                                 transition={{ type: "spring", stiffness: 80, damping: 22 }}
                             />
-                        </div>
+                        </div>}
                     </>
                 ) : (
                     <span className="font-data text-[12px] text-muted-foreground">{formatRam(server.ramMB)} alloc</span>
@@ -285,13 +287,16 @@ export function DashboardPage() {
     const memTotals = runningServers.reduce(
         (acc, server) => {
             const liveStats = stats[server.id]
-            acc.used += liveStats?.memoryUsedMB ?? 0
-            acc.max += liveStats?.memoryMaxMB ?? server.ramMB
+            const rss = liveStats?.processMemoryMB
+            if (rss != null) { acc.used += rss; acc.measured++ }
+            const heap = liveStats?.memoryUsedMB
+            if (heap != null) { acc.heap += heap; acc.max += liveStats?.memoryMaxMB ?? server.ramMB; acc.heapMeasured++ }
             return acc
         },
-        { used: 0, max: 0 }
+        { used: 0, max: 0, measured: 0, heap: 0, heapMeasured: 0 }
     )
-    const memPercent = memTotals.max > 0 ? (memTotals.used / memTotals.max) * 100 : 0
+    const hasHeap = runningServers.length > 0 && memTotals.heapMeasured === runningServers.length && memTotals.max > 0
+    const memPercent = hasHeap ? (memTotals.heap / memTotals.max) * 100 : 0
 
     const tpsValues = runningServers
         .map((server) => stats[server.id]?.tps)
@@ -380,9 +385,9 @@ export function DashboardPage() {
                     </motion.div>
                     <motion.div variants={dashboardItem}>
                         <HeroStat
-                            label="Memory in use"
+                            label={memTotals.measured < runningServers.length ? "Process RAM (partial)" : "Process RAM"}
                             value={memTotals.used}
-                            format={(v) => (v >= 1024 ? `${(v / 1024).toFixed(1)}` : `${Math.round(v)}`)}
+                            format={(v) => runningServers.length > 0 && memTotals.measured === 0 ? "—" : formatRam(Math.round(v))}
                             active={memTotals.used > 0}
                         />
                     </motion.div>
@@ -437,8 +442,8 @@ export function DashboardPage() {
                             <RadialGauge
                                 key={runningServers.length > 0 ? "live" : "idle"}
                                 value={memPercent}
-                                label={runningServers.length > 0 ? "Memory in use" : "No servers running"}
-                                display={runningServers.length > 0 ? undefined : "—"}
+                                label={hasHeap ? "JVM heap in use" : runningServers.length > 0 ? "Process RAM" : "No servers running"}
+                                display={hasHeap ? undefined : memTotals.measured ? formatRam(memTotals.used) : "—"}
                                 size={190}
                             />
                         </div>

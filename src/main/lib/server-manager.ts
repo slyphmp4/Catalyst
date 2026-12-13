@@ -1,5 +1,8 @@
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
+import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
+import { applyFabricLauncher } from "./fabric-loader-update";
+import { assertFabricModCompatibility } from "./fabric-mod-compatibility";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -39,7 +42,7 @@ function getCatalystPluginJarPath(): string {
   // In production: process.resourcesPath points to <app>/resources
   // The JAR is in the asarUnpack'd resources/plugins/ folder.
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, "plugins", "CatalystAnalytics.jar");
+    return path.join(app.getAppPath() + ".unpacked", "resources", "plugins", "CatalystAnalytics.jar");
   }
   // In development: app.getAppPath() points to the project root
   return path.join(app.getAppPath(), "resources", "plugins", "CatalystAnalytics.jar");
@@ -57,10 +60,11 @@ export async function installCatalystPlugin(serverPath: string): Promise<boolean
     return false;
   }
 
-  const pluginsDir = path.join(serverPath, "plugins");
+  const pluginsDir = resolveSafeServerPath(serverPath, "plugins");
   await fs.mkdir(pluginsDir, { recursive: true });
-
-  const destJar = path.join(pluginsDir, "CatalystAnalytics.jar");
+  const destJar = resolveSafeServerPath(serverPath, "plugins/CatalystAnalytics.jar");
+  try { await assertRegularServerFile(destJar); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   await fs.copyFile(srcJar, destJar);
   return true;
 }
@@ -90,18 +94,15 @@ export async function getAnalyticsData(
       return { success: false, error: "Server not found" };
     }
 
-    const analyticsPath = path.join(
-      server.serverPath,
-      "plugins",
-      "CatalystAnalytics",
-      "data",
-      "analytics.json"
-    );
-
+    if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
+    if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
+    const analyticsPath = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics/data/analytics.json");
     if (!existsSync(analyticsPath)) {
-      return { success: false, error: "no-data" };
+      const jar = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics.jar");
+      return { success: false, error: !existsSync(jar) ? "plugin-missing" : "no-data" };
     }
-
+    const info = await assertRegularServerFile(analyticsPath);
+    if (info.size > 64 * 1024 * 1024) throw new Error("Analytics data exceeds size limit");
     const content = await fs.readFile(analyticsPath, "utf-8");
     const data = JSON.parse(content) as AnalyticsData;
     return { success: true, data };
@@ -200,7 +201,6 @@ const PAPER_API_BASE = "https://fill.papermc.io/v3/projects/paper";
 const PAPER_USER_AGENT = "Catalyst/1.2.0 (Minecraft server manager; https://github.com)";
 const PURPUR_API_BASE = "https://api.purpurmc.org/v2/purpur";
 const VANILLA_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const FABRIC_META_URL = "https://meta.fabricmc.net/v2";
 
 type FrameworkDownloadResult = {
   url: string;
@@ -300,41 +300,10 @@ async function getVanillaDownloadUrl(version: string): Promise<FrameworkDownload
   };
 }
 
-async function getFabricDownloadUrl(version: string): Promise<FrameworkDownloadResult> {
-  // Resolve a stable loader for the selected Minecraft release, not the global list.
-  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(10000), redirect: "error" });
-  if (!loaderRes.ok) {
-    throw new Error(`Failed to fetch Fabric loader versions: ${loaderRes.status}`);
-  }
-  const loaders = (await loaderRes.json()) as Array<{ loader: { version: string; stable: boolean } }>;
-  const stableLoader = loaders.find((entry) => entry.loader?.stable === true && /^\d+(?:\.\d+){1,3}$/.test(entry.loader.version))?.loader;
-  if (!stableLoader) {
-    throw new Error("No stable Fabric loader found");
-  }
-
-  // Get the latest installer version
-  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`, { signal: AbortSignal.timeout(10000), redirect: "error" });
-  if (!installerRes.ok) {
-    throw new Error(`Failed to fetch Fabric installer versions: ${installerRes.status}`);
-  }
-  const installers = (await installerRes.json()) as Array<{ version: string; stable: boolean }>;
-  const stableInstaller = installers.find((i) => i.stable === true && /^\d+(?:\.\d+){1,3}$/.test(i.version));
-  if (!stableInstaller) {
-    throw new Error("No stable Fabric installer found");
-  }
-
-  // Use the server launcher endpoint which is a single downloadable JAR
-  const url = `${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}/${encodeURIComponent(stableLoader.version)}/${encodeURIComponent(stableInstaller.version)}/server/jar`;
-  return {
-    url,
-    filename: `fabric-server-mc.${version}-loader.${stableLoader.version}-launcher.${stableInstaller.version}.jar`,
-    jarFile: `fabric-server-mc.${version}-loader.${stableLoader.version}-launcher.${stableInstaller.version}.jar`,
-  };
-}
-
 async function resolveFrameworkDownload(
   framework: string,
-  version: string
+  version: string,
+  fabricLoaderSelection?: string
 ): Promise<FrameworkDownloadResult> {
   if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) {
     throw new Error("Invalid Minecraft release version");
@@ -347,7 +316,7 @@ async function resolveFrameworkDownload(
     case "Vanilla":
       return getVanillaDownloadUrl(version);
     case "Fabric":
-      return getFabricDownloadUrl(version);
+      return fabricLoaderService.resolve(version, fabricLoaderSelection);
     default:
       throw new Error(`Unsupported framework: ${framework}`);
   }
@@ -411,7 +380,13 @@ function validateServerRecords(records: unknown[]): ServerRecord[] {
   const valid: ServerRecord[] = [];
   for (const record of records) {
     if (isValidServerRecord(record)) {
-      valid.push(record);
+      // Infer only from a recognized launcher name; do not guess for custom/renamed jars.
+      if (record.framework === "Fabric") {
+        const versions = fabricVersionsFromJar(record.version, record.jarFile);
+        valid.push({ ...record, fabricLoaderVersion: versions?.fabricLoaderVersion, fabricInstallerVersion: versions?.fabricInstallerVersion });
+      } else {
+        valid.push(record);
+      }
     } else {
       console.warn('[ServerManager] Invalid server record found and skipped:', record);
     }
@@ -774,7 +749,7 @@ export async function createServer(
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
-    const downloadInfo = await resolveFrameworkDownload(params.framework, params.version);
+    const downloadInfo = await resolveFrameworkDownload(params.framework, params.version, params.fabricLoaderSelection);
 
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });
@@ -872,6 +847,7 @@ export async function createServer(
       serverPath: finalDir,
       eulaAccepted: false,
       jarFile: destFilename,
+      ...(params.framework === "Fabric" ? fabricVersionsFromJar(params.version, destFilename) : undefined),
       analyticsEnabled,
     };
 
@@ -888,6 +864,57 @@ export async function createServer(
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };
   }
+}
+
+export async function updateFabricLoader(
+  serverId: string,
+  selection: string,
+  isActive: () => boolean
+): Promise<{ success: boolean; error?: string }> {
+  return withServerLifecycleLock(serverId, async () => {
+    const server = await getServer(serverId);
+    if (!server || server.framework !== "Fabric") throw new Error("Fabric server not found");
+    if (isActive() || server.status !== "Offline") throw new Error("Stop the server before changing its Fabric Loader");
+    if (!validateServerPath(server.serverPath) || path.resolve(server.serverPath) === path.resolve(SERVERS_DIR)) {
+      throw new Error("Invalid server directory");
+    }
+    await assertNoPendingRestore(server.serverPath);
+    const oldJar = server.jarFile;
+    if (!oldJar || !fabricVersionsFromJar(server.version, oldJar)) throw new Error("Unrecognized Fabric launcher; cannot update automatically");
+    const launcher = await fabricLoaderService.resolve(server.version, selection);
+    if (launcher.jarFile === oldJar) return { success: true };
+    const runtime = { minecraft: server.version, fabricloader: launcher.loaderVersion,
+      java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
+    const warnings = await assertFabricModCompatibility(server.serverPath, runtime);
+    if (warnings.length) throw new Error("Fabric compatibility warnings require manual review: " + warnings.join("; "));
+    const writeVersion = async (expectedJar: string, jar: string) => {
+      const records = await loadServerList();
+      const current = records.find(s => s.id === serverId);
+      if (!current || current.jarFile !== expectedJar || current.version !== server.version || current.status !== "Offline" || isActive()) {
+        throw new Error("Server state changed during Fabric update");
+      }
+      current.jarFile = jar;
+      Object.assign(current, fabricVersionsFromJar(current.version, jar));
+      await saveServerList(records);
+    };
+    await applyFabricLauncher({
+      root: server.serverPath,
+      oldJar, launcher,
+      oldScript: generateStartBat(server.ramMB, oldJar),
+      newScript: generateStartBat(server.ramMB, launcher.jarFile),
+      persist: async () => {
+        const warnings = await assertFabricModCompatibility(server.serverPath, runtime);
+        if (warnings.length) throw new Error("Fabric compatibility warnings require manual review: " + warnings.join("; "));
+        await writeVersion(oldJar, launcher.jarFile);
+      },
+      rollbackMetadata: async () => {
+        const current = await getServer(serverId);
+        if (current?.jarFile === oldJar) return;
+        await writeVersion(launcher.jarFile, oldJar);
+      },
+    });
+    return { success: true };
+  });
 }
 
 export async function getServers(): Promise<ServerRecord[]> {
@@ -1543,6 +1570,7 @@ export async function importServer(
       players: "0/20",
       createdAt: new Date().toISOString(),
       jarFile: manifest.server.jarFile || "server.jar",
+      ...(manifest.server.platform === "Fabric" ? fabricVersionsFromJar(manifest.server.mcVersion, manifest.server.jarFile) : undefined),
     };
 
     // Add to servers list

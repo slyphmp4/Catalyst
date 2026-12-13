@@ -1,0 +1,91 @@
+name: Fabric PR test build (Windows)
+
+on:
+  push:
+    branches: [feat/fabric-loader-management]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fabric-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build application
+        run: npm run build
+      - name: Isolate test profile before loading the compiled main process
+        shell: pwsh
+        run: |
+          Move-Item out/main/index.js out/main/index.test-target.js
+          @'
+          const { app } = require("electron");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const profile = path.join(app.getPath("appData"), "Catalyst-PR12-test");
+          fs.mkdirSync(profile, { recursive: true });
+          if (fs.lstatSync(profile).isSymbolicLink()) throw new Error("Unsafe test profile");
+          app.setName("Catalyst PR12 Test");
+          app.setPath("userData", profile);
+          app.setPath("sessionData", profile);
+          require("./index.test-target.js");
+          '@ | Set-Content -Encoding utf8 out/main/index.js
+          node --check out/main/index.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package portable Windows x64 build (no publication)
+        run: npx --no-install electron-builder --win --x64 --dir --publish never
+      - name: Verify packaged executable starts with isolated profile
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/win-unpacked/catalyst.exe).Path
+          $plugin = "dist/win-unpacked/resources/app.asar.unpacked/resources/plugins/CatalystAnalytics.jar"
+          if (!(Test-Path $plugin -PathType Leaf)) { throw "Packaged analytics plugin missing: $plugin" }
+          $profile = Join-Path $env:APPDATA "Catalyst-PR12-test"
+          if (Test-Path $profile) { throw "Expected a fresh test profile" }
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "Packaged application exited early" }
+              if ((Test-Path $profile) -and $process.MainWindowHandle -ne 0) { break }
+            }
+            if (!(Test-Path $profile) -or $process.MainWindowHandle -eq 0) { throw "Application window or isolated profile not created" }
+          } finally {
+            if (!$process.HasExited) { taskkill /PID $process.Id /T /F | Out-Null }
+          }
+      - name: Record test build provenance
+        shell: pwsh
+        run: |
+          @"
+          Catalyst PR #12 - Windows x64 test build
+          Commit: $env:GITHUB_SHA
+          Run: $env:GITHUB_RUN_ID
+
+          Extract the entire archive and run catalyst.exe.
+          No installer, no release, no code signature.
+          Test data: %APPDATA%\Catalyst-PR12-test
+          Use disposable test worlds only. Do not copy production data into this profile.
+          "@ | Set-Content -Encoding utf8 dist/win-unpacked/TEST-BUILD.txt
+          Get-FileHash dist/win-unpacked/catalyst.exe -Algorithm SHA256 | Format-List | Out-String | Set-Content dist/win-unpacked/exe-sha256.txt
+      - name: Upload Windows test build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Catalyst-PR12-Windows-x64-${{ github.sha }}
+          path: dist/win-unpacked/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

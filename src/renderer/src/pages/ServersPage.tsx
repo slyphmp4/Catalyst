@@ -40,7 +40,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
 import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight } from "lucide-react"
-import type { ServerRecord, ServerCreationProgress } from "@shared/types"
+import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
 import { useServerStore } from "@/stores/serverStore"
 
 const ITEMS_PER_PAGE = 20
@@ -138,6 +138,9 @@ export function ServersPage() {
     const [versionCatalog, setVersionCatalog] = useState<{ platform: string; versions: string[]; stale: boolean; error?: string } | null>(null)
     const [catalogRetry, setCatalogRetry] = useState(0)
     const [framework, setFramework] = useState("Paper")
+    const [loaderCatalog, setLoaderCatalog] = useState<(FabricLoaderCatalog & { game: string; error?: string }) | null>(null)
+    const [loaderChoice, setLoaderChoice] = useState<{ game: string; selection: string } | null>(null)
+    const [loaderRetry, setLoaderRetry] = useState(0)
     const [ramOption, setRamOption] = useState("4096")
     const [customRamMB, setCustomRamMB] = useState("")
     const [maxRamMB, setMaxRamMB] = useState(16384)
@@ -146,8 +149,26 @@ export function ServersPage() {
     const availableVersions = currentCatalog?.versions ?? []
     const version = availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? ""
     const loadingVersions = !currentCatalog
+    const currentLoaders = framework === "Fabric" && loaderCatalog?.game === version ? loaderCatalog : null
+    const loaderSelection = loaderChoice?.game === version ? loaderChoice.selection : "stable"
+    const loaderOptions = currentLoaders?.versions ?? []
+    const resolvedLoader = loaderSelection === "stable" ? loaderOptions.find(v => v.stable)
+        : loaderSelection === "latest" ? loaderOptions[0] : loaderOptions.find(v => v.version === loaderSelection)
+    const loaderReady = framework !== "Fabric" || (!!currentLoaders && !currentLoaders.stale && !currentLoaders.error && !!resolvedLoader)
+    useEffect(() => {
+        if (!showCreateForm || framework !== "Fabric" || !version) return
+        let cancelled = false
+        void window.context.listFabricLoaders(version).then(catalog => {
+            if (!cancelled) setLoaderCatalog({ game: version, ...catalog })
+        }).catch(error => {
+            if (!cancelled) setLoaderCatalog({ game: version, versions: [], stale: false, error: error instanceof Error ? error.message : "Loader catalog unavailable" })
+        })
+        return () => { cancelled = true }
+    }, [framework, version, showCreateForm, loaderRetry])
     const handleFrameworkChange = (nextFramework: string) => {
         setFramework(nextFramework)
+        setLoaderChoice(null)
+        setLoaderCatalog(null)
         setVersion("")
         setVersionCatalog(null)
     }
@@ -194,7 +215,7 @@ export function ServersPage() {
 
     const handleCreateServer = async () => {
         if (!newServerName.trim()) return
-        if (effectiveRamMB < 512 || loadingVersions || !version) return
+        if (effectiveRamMB < 512 || loadingVersions || !version || !loaderReady) return
 
         setIsCreating(true)
         isCreatingRef.current = true
@@ -205,6 +226,8 @@ export function ServersPage() {
             name: newServerName.trim(),
             framework,
             version,
+            // Pin the exact displayed resolution so a catalog refresh cannot change the user\u0027s choice.
+            fabricLoaderSelection: framework === "Fabric" ? resolvedLoader?.version : undefined,
             ramMB: effectiveRamMB,
             enableAnalytics: enableAnalytics && (framework === "Paper" || framework === "Purpur"),
         })
@@ -218,6 +241,8 @@ export function ServersPage() {
             setNewServerName("")
             setVersion("")
             setVersionCatalog(null)
+            setLoaderCatalog(null)
+            setLoaderChoice(null)
             setFramework("Paper")
             setRamOption("4096")
             setCustomRamMB("")
@@ -425,7 +450,7 @@ export function ServersPage() {
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="grid gap-2">
                                         <FieldLabel>Version</FieldLabel>
-                                        <Select value={version} onValueChange={setVersion} disabled={isCreating || loadingVersions || !availableVersions.length}>
+                                        <Select value={version} onValueChange={v => { setVersion(v); setLoaderChoice(null); setLoaderCatalog(null) }} disabled={isCreating || loadingVersions || !availableVersions.length}>
                                             <SelectTrigger>
                                                 <SelectValue placeholder={loadingVersions ? "Loading versions..." : "No versions available"} />
                                             </SelectTrigger>
@@ -461,6 +486,30 @@ export function ServersPage() {
                                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                                         <span>Showing cached versions; the provider is unavailable.</span>
                                         <Button variant="ghost" size="sm" disabled={isCreating} onClick={() => { setVersionCatalog(null); setCatalogRetry(n => n + 1) }}>Retry</Button>
+                                    </div>
+                                )}
+                                {framework === "Fabric" && version && (
+                                    <div className="grid gap-2">
+                                        <FieldLabel>Fabric Loader</FieldLabel>
+                                        <Select value={loaderSelection}
+                                            onValueChange={selection => setLoaderChoice({ game: version, selection })}
+                                            disabled={isCreating || !currentLoaders || !!currentLoaders.error || currentLoaders.stale}>
+                                            <SelectTrigger><SelectValue placeholder="Choose Fabric Loader" /></SelectTrigger>
+                                            <SelectContent className="max-h-60">
+                                                <SelectItem value="stable" disabled={!loaderOptions.some(v => v.stable)}>Stable (recommended)</SelectItem>
+                                                <SelectItem value="latest" disabled={!loaderOptions.length}>Latest (includes prereleases)</SelectItem>
+                                                {loaderOptions.map(v => (
+                                                    <SelectItem key={v.version} value={v.version}>{v.version}{v.stable ? "" : " (prerelease)"}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                        {!currentLoaders ? <p className="text-xs text-muted-foreground">Loading compatible Fabric loaders...</p>
+                                            : currentLoaders.error || currentLoaders.stale ? (
+                                                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                                    <span>{currentLoaders.stale ? "Cached loaders only; reconnect to install." : "Could not load compatible Fabric loaders."}</span>
+                                                    <Button variant="ghost" size="sm" disabled={isCreating} onClick={() => { setLoaderCatalog(null); setLoaderRetry(n => n + 1) }}>Retry</Button>
+                                                </div>
+                                            ) : <p className="text-xs text-muted-foreground">{resolvedLoader ? "Selected loader: " + resolvedLoader.version : "Choose an available loader version."}</p>}
                                     </div>
                                 )}
                                 <div className="grid gap-2">
@@ -548,7 +597,7 @@ export function ServersPage() {
                                 <div className="flex gap-3">
                                     <Button
                                         onClick={handleCreateServer}
-                                        disabled={isCreating || loadingVersions || !version || !newServerName.trim() || effectiveRamMB < 512}
+                                        disabled={isCreating || loadingVersions || !version || !loaderReady || !newServerName.trim() || effectiveRamMB < 512}
                                     >
                                         {isCreating ? <Spinner className="mr-1" /> : <Plus className="h-4 w-4" />}
                                         {isCreating ? "Creating server..." : "Create server"}
@@ -598,7 +647,7 @@ export function ServersPage() {
                                 <div className="min-w-0 flex-1">
                                     <p className="truncate text-[13.5px] font-medium text-foreground">{server.name}</p>
                                     <p className="mt-0.5 text-[12px] text-muted-foreground">
-                                        {server.framework} {server.version} · {formatRam(server.ramMB)}
+                                        {server.framework} {server.version}{server.framework === "Fabric" && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
                                     </p>
                                 </div>
                                 <span
