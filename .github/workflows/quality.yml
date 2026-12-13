@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
+  group: quality-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2') && 'release' || 'checks' }}
   cancel-in-progress: true
 
 jobs:
@@ -101,3 +101,56 @@ jobs:
       - name: Package Windows application without publishing
         if: runner.os == 'Windows'
         run: npx --no-install electron-builder --win --dir --publish never
+
+      - name: Build and verify Catalyst installer
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - name: Upload verified release files
+        if: runner.os == 'Windows' && github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: catalyst-windows-release
+          path: ${{ runner.temp }}/catalyst-release/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish verified Catalyst release
+    needs: verify
+    if: github.repository == 'slyphmp4/catalyst' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish verified Catalyst v1.2.2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: catalyst-windows-release
+          path: release
+      - name: Publish release from verified Windows artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum --check SHA256SUMS.txt
+          version="$(jq -er '.version' latest.json)"
+          test "$version" = "1.2.2"
+          tag="v$version"
+          shopt -s nullglob
+          installers=( *.exe )
+          test "${#installers[@]}" -eq 1
+          setup="${installers[0]}"
+          test "$(jq -er '.sha256' latest.json)" = "$(sha256sum "$setup" | cut -d ' ' -f1)"
+          test "$(jq -er '.url' latest.json)" = "https://github.com/$GH_REPO/releases/download/$tag/$setup"
+          if gh release view "$tag" >/dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::Existing release or tag $tag; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$tag" "$setup" latest.json SHA256SUMS.txt --title "Catalyst $version" --target "$GITHUB_SHA" --generate-notes --draft
+          gh release view "$tag" --json assets --jq '.assets | map(.name) | sort' | jq -e --arg setup "$setup" '. == ([$setup,"latest.json","SHA256SUMS.txt"] | sort)'
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json url,isDraft,tagName,assets
