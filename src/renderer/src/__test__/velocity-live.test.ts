@@ -102,7 +102,33 @@ test.skipIf(!live)("real official Velocity artifact, local startup, glist, shutd
  }
 },900000);
 
-test.skipIf(!live)("real Paper and Velocity boot with Catalyst-managed secure routing",async()=>{
+async function downloadBackend(framework: "Paper" | "Purpur") {
+  if (framework === "Purpur") {
+    // Pin the archived build after verifying it against the official 1.21.1 metadata.
+    const response = await fetch("https://api.purpurmc.org/v2/purpur/1.21.1/2329/download", {
+      headers: { "User-Agent": "Catalyst (https://github.com/slyphmp4/catalyst)" },
+      redirect: "error", signal: AbortSignal.timeout(120000)
+    });
+    expect(response.ok, "Purpur download returned " + response.status).toBe(true);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(crypto.createHash("sha256").update(bytes).digest("hex"))
+      .toBe("30403cf54f981f16e1403f172645e82d3e4a59ad6c9f1d8e98df99edb1f8ae4c");
+    return bytes;
+  }
+  const res=await fetch("https://fill.papermc.io/v3/projects/paper/versions/1.21.1/builds",{headers:{"User-Agent":"Catalyst (https://github.com/slyphmp4/catalyst)"},signal:AbortSignal.timeout(30000)});
+  expect(res.ok).toBe(true);
+  const builds=await res.json() as Array<{id:number;channel:string;downloads:{"server:default"?:{url:string;checksums:{sha256:string}}}}>;
+  const download=builds.filter(b=>b.channel==="STABLE"||b.channel==="RECOMMENDED").sort((a,b)=>b.id-a.id).find(b=>b.downloads["server:default"])?.downloads["server:default"];
+  if(!download)throw new Error("No stable Paper fixture");
+  const response=await fetch(download.url,{redirect:"error",signal:AbortSignal.timeout(120000)});
+  expect(response.ok).toBe(true);
+  const bytes=Buffer.from(await response.arrayBuffer());
+  expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(download.checksums.sha256);
+  return bytes;
+}
+
+for (const framework of ["Paper", "Purpur"] as const) {
+test.skipIf(!live)("real " + framework + " and Velocity boot with Catalyst-managed secure routing",async()=>{
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),"catalyst-network-live-"));
  const processes:Array<{child:ChildProcess;closed:boolean;output:string;code:number|null}>=[];
  const start=(java:string,args:string[],cwd:string)=>{
@@ -118,32 +144,42 @@ test.skipIf(!live)("real Paper and Velocity boot with Catalyst-managed secure ro
   const catalog=await listServerVersions("Velocity"),version=catalog.versions.find(v=>!v.endsWith("-SNAPSHOT"));
   if(!version)throw new Error("No stable Velocity release");
   const mk=(id:string,framework:string,ver:string):ServerRecord=>({id,name:id,framework,version:ver,ramMB:1024,status:"Offline",players:"0/20",createdAt:"2026-01-01",serverPath:path.join(temp,id)});
-  const proxy=mk("proxy","Velocity",version),backend=mk("lobby","Paper","1.21.1"),records=[proxy,backend],registry=path.join(temp,"network.json");
+  const proxy=mk("proxy","Velocity",version),backend=mk("lobby",framework,"1.21.1"),records=[proxy,backend],registry=path.join(temp,"network.json");
   await fs.mkdir(proxy.serverPath);await fs.mkdir(backend.serverPath);
   const artifact=await resolveVelocityDownload(version),jar=path.join(proxy.serverPath,"velocity.jar");
   await downloadVelocityArtifact(artifact,jar);
   const port=await selectVelocityPort(new Set());
   await initializeVelocityConfig(proxy.serverPath,jar,port);
-  // A fixed modern Paper release exercises the same pre-first-boot path as Create Server.
-  const res=await fetch("https://fill.papermc.io/v3/projects/paper/versions/1.21.1/builds",{headers:{"User-Agent":"Catalyst (https://github.com/slyphmp4/catalyst)"},signal:AbortSignal.timeout(30000)});
-  expect(res.ok).toBe(true);
-  const builds=await res.json() as Array<{id:number;channel:string;downloads:{"server:default"?:{url:string;checksums:{sha256:string}}}}>;
-  const download=builds.filter(b=>b.channel==="STABLE"||b.channel==="RECOMMENDED").sort((a,b)=>b.id-a.id).find(b=>b.downloads["server:default"])?.downloads["server:default"];
-  if(!download)throw new Error("No stable Paper fixture");
-  const response=await fetch(download.url,{redirect:"error",signal:AbortSignal.timeout(120000)});
-  expect(response.ok).toBe(true);
-  const bytes=Buffer.from(await response.arrayBuffer());
-  expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(download.checksums.sha256);
+  const bytes = await downloadBackend(framework);
   await fs.writeFile(path.join(backend.serverPath,"server.jar"),bytes);
   await fs.writeFile(path.join(backend.serverPath,"eula.txt"),"eula=true\n");
-  await fs.writeFile(path.join(backend.serverPath,"server.properties"),"online-mode=true\nserver-port=25565\nview-distance=3\nsimulation-distance=3\nlevel-type=minecraft:flat\n");
+  const runtime = path.join(temp, "runtimes");
+  const java21 = await installManagedJavaRuntime(21, runtime, () => {});
+  const gameArgs = ["-Xms512M", "-Xmx1536M", "-jar", "server.jar", "nogui"];
+  const standalonePort = await selectVelocityPort(new Set([port]));
+  const properties = path.join(backend.serverPath, "server.properties");
+  await fs.writeFile(properties, "online-mode=true\nserver-ip=127.0.0.1\nserver-port=" + standalonePort +
+    "\nview-distance=3\nsimulation-distance=3\nlevel-type=minecraft:flat\n");
+  // Exercise an existing Purpur world as well as a fresh, never-started Paper server.
+  if (framework === "Purpur") {
+    const initial = start(java21, gameArgs, backend.serverPath);
+    await until(() => initial.output.split(/\r?\n/).some(isMinecraftReadyLine) || initial.closed, 240000, () => initial.output);
+    expect(initial.closed, initial.output).toBe(false);
+    expect(await canConnect(standalonePort)).toBe(true);
+    initial.child.stdin?.write("stop\n");
+    await until(() => initial.closed, 60000, () => initial.output);
+    expect(initial.code, initial.output).toBe(0);
+    expect(await canConnect(standalonePort)).toBe(false);
+    expect((await fs.stat(path.join(backend.serverPath, "config", "paper-global.yml"))).isFile()).toBe(true);
+  }
+  // Legacy preferences and an expired URL must not block an offline attach.
+  backend.useNgrok=true;
+  backend.ngrokUrl="expired.invalid:12345";
   const linked=await changeVelocityNetwork(records,proxy.id,{type:"attach",backendId:backend.id},()=>false,registry);
   expect(linked.success,linked.error).toBe(true);
   const link=(await decorateNetworkRecords(records,registry)).find(s=>s.id===backend.id)?.proxyLink;
   expect(link?.primary).toBe(true);
-  const runtime=path.join(temp,"runtimes");
-  const java21=await installManagedJavaRuntime(21,runtime,()=>{});
-  const game=start(java21,["-Xms512M","-Xmx1536M","-jar","server.jar","nogui"],backend.serverPath);
+  const game=start(java21,gameArgs,backend.serverPath);
   await until(()=>game.output.split(/\r?\n/).some(isMinecraftReadyLine)||game.closed,240000,()=>game.output);
   expect(game.closed,game.output).toBe(false);
   expect(await canConnect(link!.port)).toBe(true);
@@ -161,10 +197,13 @@ test.skipIf(!live)("real Paper and Velocity boot with Catalyst-managed secure ro
   expect(game.code,game.output).toBe(0);
   const detached=await changeVelocityNetwork(records,proxy.id,{type:"detach",backendId:backend.id},()=>false,registry);
   expect(detached.success,detached.error).toBe(true);
-  expect(await fs.readFile(path.join(backend.serverPath,"server.properties"),"utf8")).toContain("online-mode=true");
-  console.log("Verified real Paper startup with managed forwarding, Velocity routing and safe detachment; no authenticated client login attempted");
+  const restored = await fs.readFile(properties, "utf8");
+  expect(restored).toContain("online-mode=true");
+  expect(restored).toContain("server-port=" + standalonePort);
+  console.log("Verified real " + framework + " boot, managed Velocity routing and safe detachment. Player login was not tested.");
  }finally{
   for(const p of processes.reverse())if(!p.closed){p.child.kill("SIGKILL");await until(()=>p.closed,10000,()=>p.output).catch(()=>{})}
   await fs.rm(temp,{recursive:true,force:true});
  }
 },900000);
+}

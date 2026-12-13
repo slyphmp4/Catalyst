@@ -1,5 +1,5 @@
 import { resolve } from "path";
-import { defineConfig, externalizeDepsPlugin } from "electron-vite";
+import { defineConfig } from "electron-vite";
 import react from "@vitejs/plugin-react";
 import { readFileSync } from "fs";
 
@@ -7,14 +7,15 @@ const pkg = JSON.parse(readFileSync("package.json", "utf-8"));
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({
-      exclude: ['archiver', 'archiver-utils', 'zip-stream', 'compress-commons', 'crc-32', 'crc32-stream', 'readable-stream', 'lazystream']
-    })],
     build: {
-      rollupOptions: {
+      externalizeDeps: {
+        exclude: ['archiver', 'archiver-utils', 'zip-stream', 'compress-commons', 'crc-32', 'crc32-stream', 'readable-stream', 'lazystream'],
+      },
+      rolldownOptions: {
         input: {
           index: resolve("src/main/index.ts"),
           "backup-worker": resolve("src/main/lib/backup-worker.ts"),
+          "analytics-worker": resolve("src/main/lib/analytics-worker.ts"),
         },
       },
     },
@@ -27,7 +28,6 @@ export default defineConfig({
     },
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {
         "@shared": resolve("src/shared"),

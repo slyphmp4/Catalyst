@@ -101,3 +101,12 @@ jobs:
       - name: Package Windows application without publishing
         if: runner.os == 'Windows'
         run: npx --no-install electron-builder --win --dir --publish never
+      - name: Exercise packaged renderer, fonts and analytics worker (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CATALYST_PROFILE_ASAR = (Resolve-Path dist/win-unpacked/resources/app.asar).Path
+          if (!(Test-Path dist/win-unpacked/resources/licenses/Inter-OFL.txt -PathType Leaf)) {
+            throw "Missing bundled font license"
+          }
+          node scripts/profile-desktop.cjs

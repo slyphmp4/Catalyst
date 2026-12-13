@@ -1,5 +1,6 @@
 "use client"
 
+import { bindCanvasFrames } from "./canvas-frames"
 import { useEffect, useRef } from "react"
 import {
   BAYER,
@@ -28,6 +29,8 @@ export function PieCanvas() {
   const ctx = usePolarChart()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const bloomRef = useRef<HTMLCanvasElement>(null)
+  const wake = useRef<(() => void) | null>(null)
+  const hasBloom = ctx.bloom !== "off"
 
   const { width, height } = ctx.plot
   const { cols, rows } = backingSize(width, height)
@@ -38,6 +41,7 @@ export function PieCanvas() {
   const state = useRef(ctx)
   useEffect(() => {
     state.current = ctx
+    wake.current?.()
   })
 
   useEffect(() => {
@@ -56,8 +60,7 @@ export function PieCanvas() {
 
     const reduce = prefersReducedMotion()
     const animate = state.current.animate && !reduce
-    const duration = state.current.animationDuration
-    let raf = 0
+    const duration = Math.max(1, state.current.animationDuration)
     let animStart = 0
     let lastProg = -1
     let lastRevision = state.current.revision
@@ -129,16 +132,8 @@ export function PieCanvas() {
     }
 
     const draw = (now: number) => {
-      raf = requestAnimationFrame(draw)
       const s = state.current
       if (!s.ready || !s.pie) return
-      if (bloomCtx) {
-        const on = s.bloom !== "off" && (!s.bloomOnHover || s.isMouseInChart)
-        if (on) {
-          bloomCtx.clearRect(0, 0, cols, rows)
-          bloomCtx.drawImage(canvas, 0, 0)
-        }
-      }
       if (s.revision !== lastRevision) {
         lastRevision = s.revision
         animStart = 0
@@ -185,11 +180,18 @@ export function PieCanvas() {
       if (!needsFill) return
       paint(prog)
       needsFill = false
+      if (bloomCtx) {
+        const on = s.bloom !== "off" && (!s.bloomOnHover || s.isMouseInChart)
+        if (on) {
+          bloomCtx.clearRect(0, 0, cols, rows)
+          bloomCtx.drawImage(canvas, 0, 0)
+        }
+      }
+      return prog < 1 || intensity !== itTarget || popEase !== popTarget
     }
 
-    raf = requestAnimationFrame(draw)
-    return () => cancelAnimationFrame(raf)
-  }, [cols, rows, width, height])
+    return bindCanvasFrames(canvas, wake, draw)
+  }, [cols, rows, width, height, hasBloom])
 
   const bloom = bloomLayerStyle(
     ctx.bloom,
@@ -209,15 +211,17 @@ export function PieCanvas() {
         className="pointer-events-none absolute"
         style={{ ...pos, imageRendering: "pixelated" }}
       />
-      <canvas
-        ref={bloomRef}
-        className="pointer-events-none absolute"
-        style={{
-          ...pos,
-          transition: "opacity 220ms ease",
-          ...(bloom ?? { opacity: 0 }),
-        }}
-      />
+      {hasBloom && (
+        <canvas
+          ref={bloomRef}
+          className="pointer-events-none absolute"
+          style={{
+            ...pos,
+            transition: "opacity 220ms ease",
+            ...(bloom ?? { opacity: 0 }),
+          }}
+        />
+      )}
     </>
   )
 }

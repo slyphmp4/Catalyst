@@ -1,6 +1,9 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
+import { QuickEditor } from "@/components/QuickEditor"
+import { createServerFiles } from "@/stores/serverFiles"
+import { useStore } from "zustand"
 import { Link2 } from "lucide-react"
 import { VelocityPropertiesTab } from "@/components/VelocityPropertiesTab"
 import { VelocityNetworkTab } from "@/components/VelocityNetworkTab"
@@ -24,11 +27,13 @@ import {
     SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Alert, AlertDescription, AlertTitle, AlertAction } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { SaveNotice, type SaveMessage } from "@/components/ui/save-notice"
 import {
     Dialog,
     DialogContent,
     DialogHeader,
+    DialogFooter,
     DialogTitle,
     DialogDescription,
 } from "@/components/ui/dialog"
@@ -43,9 +48,11 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { DitherMetricTile } from "@/components/DitherMetricTile"
+import { ServerOverviewMetrics } from "@/components/ServerOverviewMetrics"
+import { formatRam } from "@/utils/format-ram"
 import { formatBytes } from "@/utils/format-bytes"
-import { supportsServer, serverEnvironmentLabel } from "@shared/modrinth-server-policy"
+import { cacheProject, useModrinthContent } from "@/hooks/useModrinthContent"
+import { serverEnvironmentLabel } from "@shared/modrinth-server-policy"
 import {
     Tooltip,
     TooltipContent,
@@ -67,7 +74,7 @@ import {
     X,
     Info,
     ShieldCheck,
-    CheckCircle2,
+
     Check,
     Gauge,
     File,
@@ -92,17 +99,13 @@ import {
 import type {
     ServerRecord,
     ServerProperty,
-    ServerStats,
     FileEntry,
-    ModrinthSearchHit,
     ModrinthInstallEntry,
-    ModrinthProjectType,
     ModrinthProjectDetails,
     ModrinthVersionOption,
     FabricInstallPreview,
     ModrinthGalleryImage,
     BackupEntry,
-    NgrokStatus,
 } from "@shared/types"
 import { useServerStore } from "@/stores/serverStore"
 
@@ -840,25 +843,39 @@ function ServerDetailSkeleton() {
     )
 }
 
-function getOfflinePlayersString(players: string | undefined): string {
-    const match = /^\d+\s*\/\s*(\d+)$/.exec(players || "")
-    return `0/${match?.[1] || "20"}`
-}
-
 export function ServerDetailPage() {
     const { id } = useParams<{ id: string }>()
     const navigate = useNavigate()
+    const server = useServerStore(state => state.servers.find(entry => entry.id === id))
+    const loaded = useServerStore(state => state.loaded)
+    if (!loaded && !server) {
+        return <ServerDetailSkeleton />
+    }
+
+    if (!server) {
+        return (
+            <section className="flex flex-1 flex-col items-center justify-center gap-4">
+                <p className="text-muted-foreground">Server not found</p>
+                <Button variant="ghost" onClick={() => navigate("/servers")}>
+                    <ArrowLeft className="h-4 w-4" />
+                    Back to servers
+                </Button>
+            </section>
+        )
+    }
+
+    return <ServerDetailSession key={server.id} server={server} />
+}
+
+function ServerDetailSession({ server }: { server: ServerRecord }) {
+    const { id } = server
+    const navigate = useNavigate()
     const [searchParams] = useSearchParams()
     const shouldAutoStart = searchParams.get("start") === "true"
-    const storeStats = useServerStore((state) => (id ? state.stats[id] : undefined))
-    const storeServer = useServerStore((state) => state.servers.find((entry) => entry.id === id))
-    const linkedProxy = useServerStore(state=>state.servers.find(entry=>entry.id===storeServer?.proxyLink?.proxyId))
-    const refreshServers = useServerStore((state) => state.refresh)
-    const removeServerFromStore = useServerStore((state) => state.removeServer)
+    const linkedProxy = useServerStore(state => server.proxyLink && state.servers.find(entry => entry.id === server.proxyLink?.proxyId))
+    const refreshServers = useServerStore(state => state.refresh)
+    const removeServerFromStore = useServerStore(state => state.removeServer)
 
-    const [server, setServer] = useState<ServerRecord | null>(() => storeServer ?? null)
-    const [loading, setLoading] = useState(() => !storeServer)
-    
     // File Context Menu & Actions
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry } | null>(null)
     const [fileRenameDialogOpen, setFileRenameDialogOpen] = useState(false)
@@ -876,33 +893,30 @@ export function ServerDetailPage() {
 
     // Properties state
     const [properties, setProperties] = useState<ServerProperty[]>([])
-    const [, setPropsLoaded] = useState(false)
+    const propertiesRequest = useRef(0)
     const [propsSaving, setPropsSaving] = useState(false)
-    const [propsSuccess, setPropsSuccess] = useState(false)
     const [propsFilter, setPropsFilter] = useState("")
 
     // Whitelist state
     const [whitelist, setWhitelist] = useState<string[]>([])
     const [whitelistInput, setWhitelistInput] = useState("")
-    const [, setWhitelistLoaded] = useState(false)
+    const [whitelistLoaded, setWhitelistLoaded] = useState(false)
     const [whitelistSaving, setWhitelistSaving] = useState(false)
 
     // Banlist state
     const [banlist, setBanlist] = useState<string[]>([])
     const [banlistInput, setBanlistInput] = useState("")
-    const [, setBanlistLoaded] = useState(false)
+    const [banlistLoaded, setBanlistLoaded] = useState(false)
     const [banlistSaving, setBanlistSaving] = useState(false)
 
     // Settings state
-    const [ramOption, setRamOption] = useState("")
-    const [customRamMB, setCustomRamMB] = useState("")
-    const [javaPath, setJavaPath] = useState("")
+    const [ramOption, setRamOption] = useState(() => [2048, 4096, 6144, 8192, 12288, 16384].includes(server.ramMB) ? String(server.ramMB) : "custom")
+    const [customRamMB, setCustomRamMB] = useState(() => String(server.ramMB))
+    const [javaPath, setJavaPath] = useState(server.javaPath ?? "")
     const [settingsSaving, setSettingsSaving] = useState(false)
-    const [settingsSuccess, setSettingsSuccess] = useState(false)
+    const [notice, setNotice] = useState<SaveMessage | null>(null)
+    const dismissNotice = useCallback(() => setNotice(null), [])
     const [maxRamMB, setMaxRamMB] = useState(16384)
-
-    // Stats state
-    const [stats, setStats] = useState<ServerStats | null>(null)
 
     // EULA dialog state
     const [eulaDialogOpen, setEulaDialogOpen] = useState(false)
@@ -911,7 +925,8 @@ export function ServerDetailPage() {
     const [ngrokDialogOpen, setNgrokDialogOpen] = useState(false)
     const [ngrokInstalling, setNgrokInstalling] = useState(false)
     const [ngrokInstallProgress, setNgrokInstallProgress] = useState(0)
-    const [ngrokStatus, setNgrokStatus] = useState<NgrokStatus | null>(null)
+    const [tunnel, setTunnel] = useState<{ serverId: string; url: string } | null>(null)
+    const tunnelUrl = tunnel && tunnel.serverId === id ? tunnel.url : undefined
     const [ngrokAuthtoken, setNgrokAuthtoken] = useState("")
     const [ngrokAuthtokenError, setNgrokAuthtokenError] = useState<string | null>(null)
     const [localIp, setLocalIp] = useState("localhost")
@@ -941,22 +956,16 @@ export function ServerDetailPage() {
     }
 
     // Files state
-    const [files, setFiles] = useState<FileEntry[]>([])
-    const [currentPath, setCurrentPath] = useState("")
-    const [filesLoading, setFilesLoading] = useState(false)
-    const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null)
-    const [selectedFileMeta, setSelectedFileMeta] = useState<FileEntry | null>(null)
-    const [fileContent, setFileContent] = useState("")
-    const [fileLoading, setFileLoading] = useState(false)
-    const [fileSaving, setFileSaving] = useState(false)
-    const [fileError, setFileError] = useState<string | null>(null)
-    const [fileDirty, setFileDirty] = useState(false)
+    const [fileStore] = useState(() => createServerFiles(id))
+    const { files, currentPath, filesLoading, error: listingError } = useStore(fileStore, state => state.listing)
+    const selectedFilePath = useStore(fileStore, state => state.editor.path)
+    const { list: handleLoadFiles, open: handleOpenFile } = fileStore.getState()
 
     // Backup state
     const [backups, setBackups] = useState<BackupEntry[]>([])
     const [backupsLoading, setBackupsLoading] = useState(false)
-    const [autoBackupEnabled, setAutoBackupEnabled] = useState(false)
-    const [backupInterval, setBackupInterval] = useState("24")
+    const [autoBackupEnabled, setAutoBackupEnabled] = useState(server.backupConfig?.enabled ?? false)
+    const [backupInterval, setBackupInterval] = useState(String(server.backupConfig?.intervalHours ?? 24))
     const [createBackupDialogOpen, setCreateBackupDialogOpen] = useState(false)
     const [newBackupName, setNewBackupName] = useState("")
     const [creatingBackup, setCreatingBackup] = useState(false)
@@ -966,17 +975,8 @@ export function ServerDetailPage() {
 
     const [backupActionTarget, setBackupActionTarget] = useState<{ kind: "restore" | "delete"; backup: BackupEntry } | null>(null)
     // Modrinth library state
-    const [modrinthQuery, setModrinthQuery] = useState("")
-    const [modrinthResults, setModrinthResults] = useState<ModrinthSearchHit[]>([])
-    const [modrinthTotalHits, setModrinthTotalHits] = useState(0)
-    const [modrinthSort, setModrinthSort] = useState<
-        "relevance" | "downloads" | "updated" | "newest"
-    >("relevance")
-    const [modrinthPage, setModrinthPage] = useState(0)
-    const [modrinthLoading, setModrinthLoading] = useState(false)
-    const [modrinthError, setModrinthError] = useState<string | null>(null)
-    const [modrinthInstalls, setModrinthInstalls] = useState<ModrinthInstallEntry[]>([])
-    const [modrinthInstallsLoading, setModrinthInstallsLoading] = useState(false)
+    const detailsRequest = useRef(0)
+    const versionsRequest = useRef(0)
     const [modrinthInstalling, setModrinthInstalling] = useState<Record<string, boolean>>({})
     const [modrinthUpdating, setModrinthUpdating] = useState<Record<string, boolean>>({})
     const [modrinthRemoving, setModrinthRemoving] = useState<Record<string, boolean>>({})
@@ -1013,13 +1013,6 @@ export function ServerDetailPage() {
     // Disk usage state
     const [diskUsage, setDiskUsage] = useState<number | null>(null)
     const [diskUsageLoading, setDiskUsageLoading] = useState(false)
-    const [overviewHistory, setOverviewHistory] = useState<Array<{
-        players: number
-        memory: number | null
-        tps: number
-        storage: number | null
-    }>>([])
-
     // Track all auto-clearing timeouts so they can be cleaned up on unmount
     const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
     useEffect(() => {
@@ -1037,27 +1030,16 @@ export function ServerDetailPage() {
         return t
     }, [])
 
-    const currentStatus = stopping ? "Stopping" : (storeServer?.status ?? server?.status ?? "Offline")
+    const currentStatus = stopping ? "Stopping" : server.status
     const isStarting = currentStatus === "Starting"
     const isOnline = currentStatus === "Online"
     const isStopping = currentStatus === "Stopping"
     const canStart = currentStatus === "Offline" || currentStatus === "Idle"
-    const modrinthContext = useMemo(() => {
-        if (!server) return null
-        if (["Paper", "Purpur"].includes(server.framework)) {
-            return { projectType: "plugin" as ModrinthProjectType, loader: "paper", label: "Plugins" }
-        }
-        if (server.framework === "Velocity") {
-            return { projectType: "plugin" as ModrinthProjectType, loader: "velocity", label: "Plugins" }
-        }
-        if (server.framework === "Fabric") {
-            return { projectType: "mod" as ModrinthProjectType, loader: "fabric", label: "Mods" }
-        }
-        if (server.framework === "Forge") {
-            return { projectType: "mod" as ModrinthProjectType, loader: "forge", label: "Mods" }
-        }
-        return null
-    }, [server])
+    const {
+        modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
+        modrinthSort, setModrinthSort, modrinthPage, modrinthLoading, modrinthError, handleSearchModrinth,
+        modrinthInstalls, modrinthInstallsLoading, installsError, loadModrinthInstalls,
+    } = useModrinthContent(id, server.framework, server.version, activeTab === "library")
 
     const installedProjectIds = useMemo(() => {
         return new Set(modrinthInstalls.map((entry) => entry.projectId))
@@ -1071,7 +1053,7 @@ export function ServerDetailPage() {
         if (inFlight) return inFlight
 
         const request = window.context.getModrinthProject(projectId).then((detail) => {
-            modrinthDetailCacheRef.current.set(projectId, detail)
+            cacheProject(modrinthDetailCacheRef.current, projectId, detail)
             modrinthDetailRequestsRef.current.delete(projectId)
             return detail
         }).catch((err) => {
@@ -1100,7 +1082,7 @@ export function ServerDetailPage() {
             modrinthContext.loader,
             server.framework === "Velocity" ? undefined : server.version
         ).then((versions) => {
-            modrinthVersionsCacheRef.current.set(key, versions)
+            cacheProject(modrinthVersionsCacheRef.current, key, versions)
             modrinthVersionRequestsRef.current.delete(key)
             return versions
         }).catch((err) => {
@@ -1113,6 +1095,7 @@ export function ServerDetailPage() {
 
     const handlePrefetchModrinthDetails = useCallback((projectId: string) => {
         if (!projectId || modrinthDetailCacheRef.current.has(projectId) || modrinthDetailRequestsRef.current.has(projectId)) return
+        if (modrinthDetailRequestsRef.current.size >= 2) return
         void getModrinthDetail(projectId).catch(() => undefined)
     }, [getModrinthDetail])
 
@@ -1120,74 +1103,34 @@ export function ServerDetailPage() {
         if (!projectId || !modrinthContext || !server) return
         const key = getModrinthVersionsCacheKey(projectId)
         if (modrinthVersionsCacheRef.current.has(key) || modrinthVersionRequestsRef.current.has(key)) return
+        if (modrinthVersionRequestsRef.current.size >= 2) return
         void getModrinthVersionOptions(projectId).catch(() => undefined)
     }, [getModrinthVersionOptions, getModrinthVersionsCacheKey, modrinthContext, server])
 
 
-    // Load server
-    useEffect(() => {
-        if (storeServer) {
-            setServer(storeServer)
-            setLoading(false)
-        } else if (id) {
-            setServer(null)
-            setLoading(true)
+    const handleLoadProperties = useCallback(async () => {
+        const request = ++propertiesRequest.current
+        try {
+            const props = await window.context.getServerProperties(id)
+            if (request === propertiesRequest.current) setProperties(props)
+        } catch {
+            if (request === propertiesRequest.current) setError("Could not load server properties. Open Properties to retry.")
         }
-    }, [id, storeServer])
+    }, [id])
 
+    // The global sync owns the server list, runtime status and refresh events.
     useEffect(() => {
-        if (!id) return
-        refreshServers()
-        window.context.getServer(id).then((s) => {
-            setServer(s)
-            setLoading(false)
-            if (s) {
-                const ram = s.ramMB
-                const presets = [2048, 4096, 6144, 8192, 12288, 16384]
-                if (presets.includes(ram)) {
-                    setRamOption(String(ram))
-                } else {
-                    setRamOption("custom")
-                    setCustomRamMB(String(ram))
-                }
-                setJavaPath(s.javaPath || "")
-
-                // Backups
-                if (s.backupConfig) {
-                    setAutoBackupEnabled(s.backupConfig.enabled)
-                    setBackupInterval(s.backupConfig.intervalHours.toString())
-                }
-                
-                // Load server properties to get the port
-                window.context.getServerProperties(id).then((props) => {
-                    setProperties(props)
-                    setPropsLoaded(true)
-                })
-            }
-        }).catch(() => {
-            setServer(null)
-            setLoading(false)
-        })
-    }, [id, refreshServers])
-
-    useEffect(() => {
-        if (!id) return
-
-        const handleRefresh = (event: Event) => {
+        void handleLoadProperties()
+        const onRefresh = (event: Event) => {
             const detail = (event as CustomEvent<{ serverId?: string }>).detail
-            if (detail?.serverId && detail.serverId !== id) return
-
-            refreshServers()
-            window.context.getServer(id).then(setServer)
-            window.context.getServerProperties(id).then((props) => {
-                setProperties(props)
-                setPropsLoaded(true)
-            })
+            if (!detail?.serverId || detail.serverId === id) void handleLoadProperties()
         }
-
-        window.addEventListener("catalyst:servers-refresh", handleRefresh)
-        return () => window.removeEventListener("catalyst:servers-refresh", handleRefresh)
-    }, [id, refreshServers])
+        window.addEventListener("catalyst:servers-refresh", onRefresh)
+        return () => {
+            ++propertiesRequest.current
+            window.removeEventListener("catalyst:servers-refresh", onRefresh)
+        }
+    }, [id, handleLoadProperties])
 
     // Load system info for RAM limits
     useEffect(() => {
@@ -1198,35 +1141,19 @@ export function ServerDetailPage() {
 
     // Load disk usage
     useEffect(() => {
-        if (!id) return
-        const timer = setTimeout(() => {
+        let active = true
+        const timer = setTimeout(async () => {
             setDiskUsageLoading(true)
-            window.context.getServerDiskUsage(id).then((result) => {
-                if (result.success && result.bytes !== undefined) {
-                    setDiskUsage(result.bytes)
-                }
-                setDiskUsageLoading(false)
-            })
-        }, 900)
-        return () => clearTimeout(timer)
-    }, [id])
-
-    // Server status subscriber
-    useEffect(() => {
-        if (!id) return
-        const unsubscribe = window.context.onServerStatus((update) => {
-            if (update.serverId === id) {
-                setServer((prev) => {
-                    if (!prev) return prev
-                    return {
-                        ...prev,
-                        status: update.status,
-                        players: update.players || prev.players,
-                    }
-                })
+            try {
+                const result = await window.context.getServerDiskUsage(id)
+                if (active && result.success && result.bytes !== undefined) setDiskUsage(result.bytes)
+            } catch {
+                if (active) setDiskUsage(null)
+            } finally {
+                if (active) setDiskUsageLoading(false)
             }
-        })
-        return unsubscribe
+        }, 900)
+        return () => { active = false; clearTimeout(timer) }
     }, [id])
 
     // Backup progress subscriber - Now receives detailed progress updates
@@ -1255,6 +1182,20 @@ export function ServerDetailPage() {
         return unsubscribe
     }, [id])
 
+    const backupRequest = useRef(0)
+    const loadBackups = useCallback(async () => {
+        const request = ++backupRequest.current
+        setBackupsLoading(true)
+        try {
+            const data = await window.context.getBackups(id)
+            if (request === backupRequest.current) setBackups(data)
+        } catch {
+            if (request === backupRequest.current) setError("Unable to load backups. Refresh to retry.")
+        } finally {
+            if (request === backupRequest.current) setBackupsLoading(false)
+        }
+    }, [id])
+
     // Backup completion subscriber
     useEffect(() => {
         if (!id) return
@@ -1262,6 +1203,7 @@ export function ServerDetailPage() {
         const unsubscribe = window.context.onBackupCompleted(({ serverId }) => {
             if (serverId === id) {
                 // Backup completed - refresh the list after a short delay
+                if (backupDoneTimer) clearTimeout(backupDoneTimer)
                 backupDoneTimer = setTimeout(() => {
                     setCreatingBackup(false);
                     setBackupPercent(0);
@@ -1275,41 +1217,30 @@ export function ServerDetailPage() {
             unsubscribe()
             if (backupDoneTimer) clearTimeout(backupDoneTimer)
         }
-    }, [id])
-
-    // Stats subscriber
-    useEffect(() => {
-        if (!id) return
-        const unsubscribe = window.context.onServerStats((s) => {
-            if (s.serverId === id) {
-                setStats(s)
-            }
-        })
-        return unsubscribe
-    }, [id])
-
-    // Reset stats when server goes offline
-    useEffect(() => {
-        if (!isOnline) setStats(null)
-    }, [isOnline])
+    }, [id, loadBackups])
 
     // Get local IP on mount
     useEffect(() => {
         window.context.getLocalIp().then(setLocalIp).catch(() => setLocalIp("localhost"))
     }, [])
 
-    // Ngrok URL change subscriber
+    // A public endpoint belongs to this process, never to the saved server record.
     useEffect(() => {
         if (!id) return
+        let current = true
+        let receivedEvent = false
+        setTunnel(null)
         const unsubscribe = window.context.onNgrokUrlChanged((info) => {
-            if (info.serverId === id) {
-                setServer((prev) => prev ? { ...prev, ngrokUrl: info.publicUrl } : prev)
-                setNgrokStatus((prev) => prev ? { ...prev, tunnelActive: true, publicUrl: info.publicUrl } : prev)
-                // Persist ngrok URL to server record
-                window.context.updateServerSettings(id, { ngrokUrl: info.publicUrl })
-            }
+            if (info.serverId !== id) return
+            receivedEvent = true
+            setTunnel(info.publicUrl ? { serverId: id, url: info.publicUrl } : null)
         })
-        return unsubscribe
+        void window.context.getNgrokStatus(id).then(status => {
+            if (current && !receivedEvent && status.tunnelActive && status.publicUrl) {
+                setTunnel({ serverId: id, url: status.publicUrl })
+            }
+        }).catch(() => { /* An unknown endpoint must stay hidden. */ })
+        return () => { current = false; unsubscribe() }
     }, [id])
 
     // Ngrok install progress subscriber
@@ -1320,75 +1251,75 @@ export function ServerDetailPage() {
         return unsubscribe
     }, [])
 
-    // Get ngrok status when server changes
-    useEffect(() => {
-        if (id) {
-            window.context.getNgrokStatus(id).then(setNgrokStatus)
+    const doStartServer = useCallback(async (withNgrok = false) => {
+        setStarting(true)
+        setError(null)
+        try {
+            useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
+            const result = await window.context.startServer(id)
+            if (!result.success) {
+                if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
+                await refreshServers()
+            } else if (withNgrok) {
+                // The main process reads the current port under the network lock.
+                const ngrokResult = await window.context.startNgrok(id)
+                if (!ngrokResult.success) setError(ngrokResult.error || "Failed to start ngrok tunnel")
+            }
+        } catch {
+            setError("Could not confirm startup. Check the server status and console.")
+            await refreshServers()
+        } finally {
+            setStarting(false)
         }
-    }, [id])
+    }, [id, refreshServers])
 
-    const handleStart = async () => {
-        if (!id || !server) return
-        if (server.framework === "Velocity") { await doStartServer(false); return }
-        // Check if EULA needs to be accepted (new servers or servers where it hasn't been accepted)
-        // Treat eulaAccepted === undefined as true for backward compatibility with existing servers
-        if (server.eulaAccepted === false) {
+    const startRequested = useRef(false)
+    const handleStart = useCallback(async () => {
+        if (!canStart || startRequested.current) return
+        if (server.framework !== "Velocity" && server.eulaAccepted === false) {
             setEulaDialogOpen(true)
             return
         }
-        if ((storeServer??server).proxyLink) { await doStartServer(false); return }
-        // Check if ngrok is enabled globally (not just per-server setting)
-        const ngrokEnabled = await window.context.isNgrokEnabled()
-        const hasToken = await window.context.isNgrokAuthtokenConfigured()
-        
-        // Auto-start ngrok if enabled globally and has token
-        if (ngrokEnabled && hasToken) {
-            await doStartServer(true)
-        } else {
-            await doStartServer(false)
-        }
-    }
-
-    const doStartServer = async (withNgrok = false) => {
-        if (!id) return
-        setStarting(true)
-        setError(null)
-        setServer((prev) => prev ? { ...prev, status: "Starting" } : prev)
-        useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
-        const result = await window.context.startServer(id)
-        if (!result.success) {
-            if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
-            await refreshServers()
-        } else if (withNgrok) {
-            // Start ngrok tunnel after server starts
-            const port = properties.find(p => p.key === "server-port")?.value || "25565"
-            const ngrokResult = await window.context.startNgrok(id, parseInt(port, 10))
-            if (!ngrokResult.success) {
-                setError(ngrokResult.error || "Failed to start ngrok tunnel")
+        startRequested.current = true
+        try {
+            if (server.framework === "Velocity" || server.proxyLink) {
+                await doStartServer(false)
+                return
             }
+            const [enabled, configured] = await Promise.all([
+                window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
+            ])
+            await doStartServer(enabled && configured)
+        } catch {
+            setError("Could not check tunnel preferences. Retry Start.")
+        } finally {
+            startRequested.current = false
         }
-        setStarting(false)
-    }
+    }, [canStart, doStartServer, server.framework, server.eulaAccepted, server.proxyLink])
 
     useEffect(() => {
-        if (!shouldAutoStart || !id || !server || loading) return
+        if (!shouldAutoStart) {
+            autoStartConsumedRef.current = null
+            return
+        }
         if (autoStartConsumedRef.current === id) return
         autoStartConsumedRef.current = id
         navigate(`/servers/${id}`, { replace: true })
         void handleStart()
-    }, [shouldAutoStart, id, server, loading])
+    }, [shouldAutoStart, id, navigate, handleStart])
 
     const handleAcceptEula = async () => {
         if (!id) return
         setEulaDialogOpen(false)
         const result = await window.context.acceptEula(id)
         if (result.success) {
-            setServer((prev) => prev ? { ...prev, eulaAccepted: true } : prev)
-            if ((storeServer??server)?.proxyLink) { await doStartServer(false); return }
+            await refreshServers()
+            if (server?.proxyLink) { await doStartServer(false); return }
             
             // Check if ngrok is enabled globally and if we have a saved token
-            const ngrokEnabled = await window.context.isNgrokEnabled()
-            const hasToken = await window.context.isNgrokAuthtokenConfigured()
+            const [ngrokEnabled, hasToken] = await Promise.all([
+                window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
+            ])
             
             if (ngrokEnabled && hasToken) {
                 // We have a saved token, use it directly and start server with ngrok
@@ -1457,8 +1388,7 @@ export function ServerDetailPage() {
             useNgrok: true
         })
         
-        // Update local state
-        setServer((prev) => prev ? { ...prev, useNgrok: true } : prev)
+        await refreshServers()
         
         // Start server with ngrok
         await doStartServer(true)
@@ -1480,7 +1410,7 @@ export function ServerDetailPage() {
     }
 
     const handleCopyNgrokUrl = async () => {
-        const url = server?.ngrokUrl || ngrokStatus?.publicUrl
+        const url = tunnelUrl
         if (url) {
             await navigator.clipboard.writeText(url)
             setNgrokUrlCopied(true)
@@ -1492,18 +1422,17 @@ export function ServerDetailPage() {
         if (!id) return
         setStopping(true)
         setError(null)
-        setStats(null)
-        setServer((prev) => prev ? { ...prev, status: "Stopping", players: getOfflinePlayersString(prev.players) } : prev)
-        useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
-        const result = await window.context.stopServer(id)
-        if (!result.success) {
-            setError(result.error || "Failed to stop server")
+        try {
+            useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
+            const result = await window.context.stopServer(id)
+            if (!result.success) setError(result.error || "Failed to stop server")
             await refreshServers()
-        } else {
-            setServer((prev) => prev ? { ...prev, status: "Offline", players: getOfflinePlayersString(prev.players) } : prev)
+        } catch {
+            setError("Could not confirm shutdown. Check the server status.")
             await refreshServers()
+        } finally {
+            setStopping(false)
         }
-        setStopping(false)
     }
 
     const handleRestart = async () => {
@@ -1511,59 +1440,80 @@ export function ServerDetailPage() {
         setRestarting(true)
         setError(null)
         
-        // Backend handles ngrok checking and starting internally
-        const result = await window.context.restartServer(id)
-        if (!result.success) {
-            setError(result.error || "Failed to restart server")
+        try {
+            // Backend handles ngrok checking and starting internally
+            const result = await window.context.restartServer(id)
+            if (!result.success) {
+                setError(result.error || "Failed to restart server")
+                await refreshServers()
+            }
+        } catch {
+            setError("Could not confirm the restart. Check the server status.")
             await refreshServers()
+        } finally {
+            setRestarting(false)
         }
-        setRestarting(false)
     }
 
     const handleExport = async () => {
         if (!id) return
         setExporting(true)
         setError(null)
-        const result = await window.context.exportServer(id)
-        if (!result.success && result.error !== "Export cancelled") {
-            setError(result.error || "Failed to export server")
+        try {
+            const result = await window.context.exportServer(id)
+            if (!result.success && result.error !== "Export cancelled") {
+                setError(result.error || "Failed to export server")
+            }
+        } catch {
+            setError("Could not export the server.")
+        } finally {
+            setExporting(false)
         }
-        setExporting(false)
-    }
-
-    const handleLoadProperties = async () => {
-        if (!id) return
-        const props = await window.context.getServerProperties(id)
-        setProperties(props)
-        setPropsLoaded(true)
     }
 
     const handleSaveProperties = async () => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         setPropsSaving(true)
-        const result = await window.context.saveServerProperties(id, properties)
-        setPropsSaving(false)
-        if (result.success) {
-            const nextServer = await window.context.getServer(id)
-            setServer(nextServer)
-            await refreshServers()
-            setPropsSuccess(true)
-            safeTimeout(() => setPropsSuccess(false), 3000)
+        try {
+            const result = await window.context.saveServerProperties(id, properties)
+            if (result.success) {
+                await refreshServers()
+                setNotice({
+                    title: "Properties saved",
+                    description: isOnline ? "Restart the server to apply the changes." : "Changes will apply on the next start.",
+                    dismissLabel: "Dismiss saved properties message",
+                })
+            } else {
+                setError(result.error || "Failed to save server properties")
+            }
+        } catch {
+            setError("Could not save server properties.")
+        } finally {
+            setPropsSaving(false)
         }
     }
 
-    const handleLoadWhitelist = async () => {
-        if (!id) return
-        const wl = await window.context.getWhitelist(id)
-        setWhitelist(wl)
-        setWhitelistLoaded(true)
-    }
-
-    const handleLoadBanlist = async () => {
-        if (!id) return
-        const bl = await window.context.getBanlist(id)
-        setBanlist(bl)
-        setBanlistLoaded(true)
+    const handleTabChange = (tab: string) => {
+        setActiveTab(tab)
+        if (tab === "files") void handleLoadFiles(currentPath)
+        if (tab === "settings") void loadBackups()
+        if (tab === "properties" && server.framework !== "Velocity") {
+            if (!properties.length) void handleLoadProperties()
+            if (!whitelistLoaded) {
+                void window.context.getWhitelist(id).then(players => {
+                    setWhitelist(players)
+                    setWhitelistLoaded(true)
+                }).catch(() => setError("Could not load the whitelist. Reopen Properties to retry."))
+            }
+            if (!banlistLoaded) {
+                void window.context.getBanlist(id).then(players => {
+                    setBanlist(players)
+                    setBanlistLoaded(true)
+                }).catch(() => setError("Could not load the banlist. Reopen Properties to retry."))
+            }
+        }
     }
 
     const onContextMenu = (e: React.MouseEvent, entry: FileEntry) => {
@@ -1597,37 +1547,34 @@ export function ServerDetailPage() {
         setFileDeleteDialogOpen(true);
     }
 
-    const confirmRename = async () => {
-        if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.renameServerFile(id, relativePath, fileActionInput);
-        handleLoadFiles(currentPath);
-        setFileRenameDialogOpen(false);
-    }
-
-    const confirmDuplicate = async () => {
-        if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.copyServerFile(id, relativePath, fileActionInput);
-        handleLoadFiles(currentPath);
-        setFileDuplicateDialogOpen(false);
-    }
-
-    const confirmDelete = async () => {
-         if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.deleteServerFile(id, relativePath);
-        handleLoadFiles(currentPath);
-        setFileDeleteDialogOpen(false);
-    }
-
-    const handleLoadFiles = async (relativePath = "") => {
-        if (!id) return
-        setFilesLoading(true)
-        const entries = await window.context.listServerFiles(id, relativePath)
-        setFiles(entries)
-        setCurrentPath(relativePath)
-        setFilesLoading(false)
+    const changeFile = async (action: "rename" | "copy" | "delete") => {
+        if (!targetEntry) return
+        const path = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name
+        const editor = fileStore.getState().editor
+        const affectsEditor = editor.path === path || editor.path?.startsWith(path + "/")
+        if (action !== "copy" && affectsEditor && (editor.dirty || editor.saving)) {
+            setFileRenameDialogOpen(false)
+            setError("Save the open file or reload it to discard your changes first.")
+            return
+        }
+        try {
+            const result = await (action === "rename" ? window.context.renameServerFile(id, path, fileActionInput)
+                : action === "copy" ? window.context.copyServerFile(id, path, fileActionInput)
+                : window.context.deleteServerFile(id, path))
+            if (!result.success) {
+                setError(result.error || "File operation failed")
+                return
+            }
+            if (action !== "copy") fileStore.getState().forget(path)
+            const listing = fileStore.getState().listing
+            if (!listing.filesLoading && currentPath === listing.currentPath) void handleLoadFiles(currentPath)
+        } catch {
+            setError("Could not confirm the file operation. Refresh the folder before retrying.")
+        } finally {
+            setFileRenameDialogOpen(false)
+            setFileDuplicateDialogOpen(false)
+            setFileDeleteDialogOpen(false)
+        }
     }
 
     const handleNavigateFile = (entry: FileEntry) => {
@@ -1647,54 +1594,6 @@ export function ServerDetailPage() {
         handleLoadFiles(parts.join("/"))
     }
 
-    const ALLOWED_EXTENSIONS = [
-        ".txt", ".json", ".yml", ".yaml", ".properties", ".log", ".md", ".toml", ".sh", ".bat", ".xml", ".ini", ".cfg", ".conf"
-    ];
-
-    const handleOpenFile = async (filePath: string, entry?: FileEntry) => {
-        if (!id) return
-
-        const ext = filePath.substring(filePath.lastIndexOf(".")).toLowerCase();
-        const isText = ALLOWED_EXTENSIONS.includes(ext) || !filePath.includes("."); // Allowed known extensions or no extension (often config files)
-        
-        // Explicitly block binaries
-        const BLOCKED_EXTENSIONS = [".jar", ".zip", ".exe", ".dat", ".lock", ".gz", ".tar"];
-        if (BLOCKED_EXTENSIONS.includes(ext)) {
-            setFileError("Cannot open binary files in the editor.");
-            return;
-        }
-
-        if (!isText && !confirm("This file type might not be text. Open anyway?")) {
-            return;
-        }
-
-        setFileError(null)
-        setFileLoading(true)
-        const result = await window.context.readServerFile(id, filePath)
-        setFileLoading(false)
-        if (!result.success) {
-            setFileError(result.error || "Unable to read file")
-            return
-        }
-        setSelectedFilePath(filePath)
-        setSelectedFileMeta(entry || null)
-        setFileContent(result.content ?? "")
-        setFileDirty(false)
-    }
-
-    const handleSaveFile = async () => {
-        if (!id || !selectedFilePath) return
-        setFileSaving(true)
-        const result = await window.context.writeServerFile(id, selectedFilePath, fileContent)
-        setFileSaving(false)
-        if (!result.success) {
-            setFileError(result.error || "Unable to save file")
-            return
-        }
-        setFileDirty(false)
-        await handleLoadFiles(currentPath)
-    }
-
     const formatFileSize = (bytes: number) => {
         if (bytes === 0) return "-"
         if (bytes < 1024) return `${bytes} B`
@@ -1704,88 +1603,31 @@ export function ServerDetailPage() {
 
     const pathSegments = currentPath.split("/").filter(Boolean)
 
-    const handleSaveWhitelist = async () => {
-        if (!id) return
-        setWhitelistSaving(true)
-        const result = await window.context.saveWhitelist(id, whitelist)
-        setWhitelistSaving(false)
-        if (!result.success) {
-            setError(result.error || "Failed to save whitelist")
+    const savePlayerList = async (type: "whitelist" | "banlist") => {
+        if (type === "whitelist" ? !whitelistLoaded : !banlistLoaded) {
+            setError("Wait for the player list to load before saving.")
             return
         }
-        if (isOnline) {
-            window.context.sendCommand(id, "whitelist reload")
+        const setSaving = type === "whitelist" ? setWhitelistSaving : setBanlistSaving
+        setSaving(true)
+        try {
+            const result = type === "whitelist"
+                ? await window.context.saveWhitelist(id, whitelist)
+                : await window.context.saveBanlist(id, banlist)
+            if (!result.success) {
+                setError(result.error || "Failed to save " + type)
+                return
+            }
+            if (isOnline) {
+                const reload = await window.context.sendCommand(id, type + " reload").catch(() => null)
+                if (!reload?.success) setError("Saved " + type + " but the reload command could not be sent.")
+            }
+        } catch {
+            setError("Could not save " + type)
+        } finally {
+            setSaving(false)
         }
     }
-
-    const handleSaveBanlist = async () => {
-        if (!id) return
-        setBanlistSaving(true)
-        const result = await window.context.saveBanlist(id, banlist)
-        setBanlistSaving(false)
-        if (!result.success) {
-            setError(result.error || "Failed to save banlist")
-            return
-        }
-        if (isOnline) {
-            window.context.sendCommand(id, "banlist reload")
-        }
-    }
-
-    const loadModrinthInstalls = useCallback(async () => {
-        if (!id || !modrinthContext) return
-        setModrinthInstallsLoading(true)
-        try {
-            const installs = await window.context.listModrinthInstalls(
-                id,
-                modrinthContext.projectType
-            )
-            setModrinthInstalls(installs)
-        } finally {
-            setModrinthInstallsLoading(false)
-        }
-    }, [id, modrinthContext])
-
-    // Load Modrinth installs for this server
-    useEffect(() => {
-        if (!id || !modrinthContext) return
-        loadModrinthInstalls()
-    }, [id, modrinthContext, loadModrinthInstalls])
-
-    const handleSearchModrinth = useCallback(async (pageOverride?: number) => {
-        if (!modrinthContext || !server) return
-        const page = pageOverride ?? modrinthPage
-        if (pageOverride != null) {
-            setModrinthPage(pageOverride)
-        }
-        setModrinthLoading(true)
-        setModrinthError(null)
-        try {
-            const result = await window.context.searchModrinth({
-                query: modrinthQuery.trim(),
-                projectType: modrinthContext.projectType,
-                loader: modrinthContext.loader,
-                gameVersion: server.framework === "Velocity" ? undefined : server.version,
-                limit: 20,
-                offset: page * 20,
-                sort: modrinthSort,
-            })
-            setModrinthResults(result.hits.filter(hit => (modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)) && (modrinthContext.loader !== "velocity" || hit.categories?.includes("velocity"))))
-            setModrinthTotalHits(result.totalHits)
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : "Search failed"
-            setModrinthError(msg)
-        } finally {
-            setModrinthLoading(false)
-        }
-    }, [modrinthContext, modrinthQuery, modrinthPage, modrinthSort, server])
-
-    // Automatically load Modrinth results when tab is opened/context is available
-    useEffect(() => {
-        if (activeTab === "library" && modrinthContext && modrinthResults.length === 0 && !modrinthLoading && modrinthQuery === "") {
-            handleSearchModrinth(0)
-        }
-    }, [activeTab, modrinthContext, modrinthResults.length, modrinthLoading, modrinthQuery, handleSearchModrinth])
 
     const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string, approvedPlan?: string) => {
         if (!id || !modrinthContext || !server) return
@@ -1819,6 +1661,7 @@ export function ServerDetailPage() {
             return
         }
         setModrinthDetailOpen(false)
+        const request = ++versionsRequest.current
         setModrinthInstallTarget(target)
         setFabricPreview(null)
         setFabricPreviewError("")
@@ -1842,6 +1685,7 @@ export function ServerDetailPage() {
         setModrinthVersionsLoading(true)
         try {
             const versions = await getModrinthVersionOptions(target.projectId)
+            if (request !== versionsRequest.current) return
             const defaultVersion = pickDefaultModrinthVersion(versions, server.framework === "Velocity" ? "" : server.version)
             setModrinthVersions(versions)
             setSelectedModrinthVersionId(defaultVersion?.id ?? "")
@@ -1849,10 +1693,11 @@ export function ServerDetailPage() {
                 setModrinthVersionsError("No builds were returned by Modrinth for this project.")
             }
         } catch (err) {
+            if (request !== versionsRequest.current) return
             const msg = err instanceof Error ? err.message : "Failed to load versions"
             setModrinthVersionsError(msg)
         } finally {
-            setModrinthVersionsLoading(false)
+            if (request === versionsRequest.current) setModrinthVersionsLoading(false)
         }
     }
 
@@ -1922,6 +1767,7 @@ export function ServerDetailPage() {
             setError("Modrinth project is missing an id.")
             return
         }
+        const request = ++detailsRequest.current
         setModrinthDetailOpen(true)
         setModrinthDetailError(null)
         const cached = modrinthDetailCacheRef.current.get(project.projectId)
@@ -1934,58 +1780,60 @@ export function ServerDetailPage() {
         setModrinthDetailLoading(true)
         try {
             const detail = await getModrinthDetail(project.projectId)
-            setModrinthDetail(detail)
+            if (request === detailsRequest.current) setModrinthDetail(detail)
         } catch (err) {
+            if (request !== detailsRequest.current) return
             const msg = err instanceof Error ? err.message : "Failed to load details"
             setModrinthDetailError(msg)
         } finally {
-            setModrinthDetailLoading(false)
+            if (request === detailsRequest.current) setModrinthDetailLoading(false)
         }
     }
 
     const handleSaveSettings = async () => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         const effectiveRam = server?.framework === "Velocity" ? server.ramMB :
             ramOption === "custom"
                 ? parseInt(customRamMB, 10) || 0
                 : parseInt(ramOption, 10)
-        if (effectiveRam < 512) return
+        if (!Number.isInteger(effectiveRam) || effectiveRam < 512) {
+            setError("Enter at least 512 MB of memory.")
+            return
+        }
+        const interval = Number(backupInterval)
+        if (autoBackupEnabled && (!Number.isInteger(interval) || interval < 1 || interval > 168)) {
+            setError("Enter a backup interval from 1 to 168 hours.")
+            return
+        }
 
         setSettingsSaving(true)
-        const result = await window.context.updateServerSettings(id, {
-            ramMB: effectiveRam,
-            javaPath: javaPath.trim() || undefined,
-            backupConfig: {
-                enabled: autoBackupEnabled,
-                intervalHours: parseInt(backupInterval),
-                lastBackupAt: server?.backupConfig?.lastBackupAt
+        try {
+            const result = await window.context.updateServerSettings(id, {
+                ramMB: effectiveRam,
+                javaPath: javaPath.trim(),
+                backupConfig: {
+                    enabled: autoBackupEnabled,
+                    intervalHours: autoBackupEnabled ? interval : server.backupConfig?.intervalHours ?? 24,
+                    lastBackupAt: server?.backupConfig?.lastBackupAt
+                }
+            })
+            if (result.success) {
+                await refreshServers()
+                setNotice({
+                    title: "Settings saved",
+                    description: isOnline ? "Restart the server to apply runtime changes." : "Changes apply on the next start.",
+                    dismissLabel: "Dismiss saved settings message",
+                })
+            } else {
+                setError(result.error || "Failed to save settings")
             }
-        })
-        setSettingsSaving(false)
-        if (result.success) {
-            setServer((prev) =>
-                prev ? { 
-                    ...prev, 
-                    ramMB: effectiveRam, 
-                    javaPath: javaPath.trim() || undefined,
-                    backupConfig: {
-                        enabled: autoBackupEnabled,
-                        intervalHours: parseInt(backupInterval),
-                        lastBackupAt: server?.backupConfig?.lastBackupAt
-                    }
-                } : prev
-            )
-            setSettingsSuccess(true)
-            safeTimeout(() => setSettingsSuccess(false), 3000)
+        } catch {
+            setError("Could not save settings.")
+        } finally {
+            setSettingsSaving(false)
         }
-    }
-
-    const loadBackups = async () => {
-        if (!id) return
-        setBackupsLoading(true)
-        const data = await window.context.getBackups(id)
-        setBackups(data)
-        setBackupsLoading(false)
     }
 
     const handleCreateBackup = async () => {
@@ -2050,11 +1898,15 @@ export function ServerDetailPage() {
 
     const handleRestoreBackup = async (filename: string) => {
         if (!id) return
+        setError(null)
+        setNotice(null)
         const result = await window.context.restoreBackup(id, filename)
         if (result.success) {
-            // maybe refresh file list?
-             setSettingsSuccess(true)
-             safeTimeout(() => setSettingsSuccess(false), 3000)
+            setNotice({
+                title: "Backup restored",
+                description: filename,
+                dismissLabel: "Dismiss backup restore message",
+            })
         } else {
              setError(result.error || "Failed to restore backup")
         }
@@ -2069,12 +1921,6 @@ export function ServerDetailPage() {
         }
         removeServerFromStore(id)
         navigate("/servers")
-    }
-
-    const formatRam = (ramMB: number) => {
-        if (ramMB >= 1024 && ramMB % 1024 === 0) return `${ramMB / 1024} GB`
-        if (ramMB >= 1024) return `${(ramMB / 1024).toFixed(1)} GB`
-        return `${ramMB} MB`
     }
 
     const filteredProperties = useMemo(() => {
@@ -2097,28 +1943,6 @@ export function ServerDetailPage() {
             .map((category) => ({ category, items: groups.get(category) ?? [] }))
             .filter((group) => group.items.length > 0)
     }, [filteredProperties])
-
-    const liveStats = storeStats ?? stats ?? null
-    const memoryMax = liveStats?.memoryMaxMB ?? server?.ramMB ?? null
-    const processMemory = liveStats?.processMemoryMB ?? null
-    const heapMemory = liveStats?.memoryUsedMB ?? null
-    const memoryUsed = processMemory ?? heapMemory
-    useEffect(() => {
-        setOverviewHistory([])
-    }, [id])
-
-    useEffect(() => {
-        if (!isOnline || !liveStats) return
-        const point = {
-            players: liveStats.playerCount,
-            memory: memoryUsed,
-            tps: liveStats.tps ?? 0,
-            storage: diskUsage,
-        }
-        setOverviewHistory((current) => (
-            [...current, point].slice(-36)
-        ))
-    }, [diskUsage, isOnline, liveStats, memoryUsed])
 
     const recommendedModrinthVersion = useMemo(
         () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.framework === "Velocity" ? "" : server.version) : undefined),
@@ -2154,22 +1978,6 @@ export function ServerDetailPage() {
                     : null
         : null
 
-    if (loading) {
-        return <ServerDetailSkeleton />
-    }
-
-    if (!server) {
-        return (
-            <section className="flex flex-1 flex-col items-center justify-center gap-4">
-                <p className="text-muted-foreground">Server not found</p>
-                <Button variant="ghost" onClick={() => navigate("/servers")}>
-                    <ArrowLeft className="h-4 w-4 mr-2" />
-                    Back to servers
-                </Button>
-            </section>
-        )
-    }
-
     return (
         <section className="mx-auto flex w-full max-w-[1200px] flex-col gap-0 pb-10">
             {/* Header */}
@@ -2193,7 +2001,7 @@ export function ServerDetailPage() {
                     {/* Name + meta */}
                     <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-4">
-                            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">{server.name}{(storeServer??server).proxyLink && <Link2 className="h-4 w-4 text-primary" aria-label="Linked to Velocity" />}</h1>
+                            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">{server.name}{server.proxyLink && <Link2 className="h-4 w-4 text-primary" aria-label="Linked to Velocity" />}</h1>
                             <div className="flex items-center gap-2 shrink-0">
                                 <Button
                                     variant="ghost"
@@ -2215,32 +2023,32 @@ export function ServerDetailPage() {
                                 {isOnline ? (
                                     <>
                                         <Button variant="outline" size="sm" onClick={handleRestart} disabled={restarting}>
-                                            {restarting ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
+                                            {restarting ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
                                             {restarting ? "Restarting..." : "Restart"}
                                         </Button>
                                         <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
-                                            {stopping ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 mr-1.5" />}
+                                            {stopping ? <Spinner className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                                             {stopping ? "Stopping..." : "Stop"}
                                         </Button>
                                     </>
                                 ) : isStarting ? (
                                     <>
                                         <Button variant="outline" size="sm" disabled>
-                                            <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                            <Spinner className="h-3.5 w-3.5" />
                                             Starting...
                                         </Button>
                                         <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
-                                            <Square className="h-3.5 w-3.5 mr-1.5" /> Stop startup
+                                            <Square className="h-3.5 w-3.5" /> Stop startup
                                         </Button>
                                     </>
                                 ) : isStopping ? (
                                     <Button variant="outline" size="sm" disabled>
-                                        <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                        <Spinner className="h-3.5 w-3.5" />
                                         Stopping...
                                     </Button>
                                 ) : (
                                     <Button className="bg-primary text-primary-foreground hover:bg-primary/90" size="sm" onClick={handleStart} disabled={starting || !canStart}>
-                                        {starting ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 mr-1.5" />}
+                                        {starting ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                                         {starting ? "Starting..." : "Start"}
                                     </Button>
                                 )}
@@ -2255,7 +2063,7 @@ export function ServerDetailPage() {
                                 <Layers className="h-3 w-3" />
                                 {server.framework} {server.framework === "Fabric" ? (server.fabricLoaderVersion || "Loader unknown") : server.version}
                             </Badge>
-                            {(storeServer??server).proxyLink ? <button type="button" onClick={()=>navigate("/servers/"+(storeServer??server).proxyLink!.proxyId)} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground" title="Open proxy. Both online indicates process readiness, not a verified player session."><Link2 className="h-3 w-3"/>{linkedProxy?.name??"Velocity"}<span className={`h-1.5 w-1.5 rounded-full ${linkedProxy?.status==="Online"&&isOnline?"bg-emerald-500":"bg-muted-foreground/50"}`}/></button> : <Badge
+                            {server.proxyLink ? <button type="button" onClick={()=>navigate("/servers/"+server.proxyLink!.proxyId)} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground" title="Open proxy. Both online indicates process readiness, not a verified player session."><Link2 className="h-3 w-3"/>{linkedProxy?.name??"Velocity"}<span className={`h-1.5 w-1.5 rounded-full ${linkedProxy?.status==="Online"&&isOnline?"bg-emerald-500":"bg-muted-foreground/50"}`}/></button> : <Badge
                                 variant="outline"
                                 className="gap-1.5 font-normal text-muted-foreground cursor-pointer hover:text-foreground transition-colors"
                                 onClick={handleCopyIP}
@@ -2263,14 +2071,14 @@ export function ServerDetailPage() {
                                 <Globe className="h-3 w-3" />
                                 {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? formatProxyConnectHost(properties.find(p => p.key === "server-ip")?.value || "127.0.0.1",localIp) : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
                             </Badge>}
-                            {!(storeServer??server).proxyLink && isOnline && (server.ngrokUrl || ngrokStatus?.publicUrl) && (
+                            {!server.proxyLink && isOnline && tunnelUrl && (
                                 <Badge
                                     variant="outline"
                                     className="gap-1.5 font-normal text-primary cursor-pointer hover:text-primary/80 transition-colors border-primary/30"
                                     onClick={handleCopyNgrokUrl}
                                 >
                                     <Link className="h-3 w-3" />
-                                    {ngrokUrlCopied ? "Copied!" : (server.ngrokUrl || ngrokStatus?.publicUrl)}
+                                    {ngrokUrlCopied ? "Copied!" : tunnelUrl}
                                 </Badge>
                             )}
                             <Badge
@@ -2285,6 +2093,7 @@ export function ServerDetailPage() {
                 </div>
             </header>
 
+            {notice && <SaveNotice message={notice} onDismiss={dismissNotice} />}
             {error && (
                 <div className="px-8">
                     <Alert variant="destructive">
@@ -2295,72 +2104,38 @@ export function ServerDetailPage() {
             )}
 
             {/* Tabs */}
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col">
+            <Tabs value={activeTab} onValueChange={handleTabChange} className="flex flex-col">
                 <div className="px-8 border-b border-border">
                     <TabsList>
                         <TabsTrigger value="overview">Overview</TabsTrigger>
                         <TabsTrigger value="library">Content</TabsTrigger>
                         {server.framework==="Velocity" && <TabsTrigger value="network">Network</TabsTrigger>}
-                        <TabsTrigger value="files" onClick={() => handleLoadFiles(currentPath)}>Files</TabsTrigger>
-                        <TabsTrigger value="settings" onClick={loadBackups}>Settings</TabsTrigger>
-                        <TabsTrigger value="properties" onClick={() => { if(server.framework!=="Velocity"){handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist();} }}>Properties</TabsTrigger>
+                        <TabsTrigger value="files">Files</TabsTrigger>
+                        <TabsTrigger value="settings">Settings</TabsTrigger>
+                        <TabsTrigger value="properties">Properties</TabsTrigger>
                         {server.framework !== "Velocity" && <TabsTrigger value="analytics">Analytics</TabsTrigger>}
                     </TabsList>
                 </div>
 
-                {server.framework==="Velocity" && <TabsContent value="network" className="mt-0 px-8 pt-6"><VelocityNetworkTab proxyId={server.id}/></TabsContent>}
+                {server.framework==="Velocity" && <TabsContent value="network" className="mt-0 px-8 pt-6"><VelocityNetworkTab key={server.id} proxyId={server.id}/></TabsContent>}
                 {/* Overview Tab */}
                 <TabsContent value="overview" className="mt-0 px-8 pt-6">
                     {/* Live metrics */}
-                    <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
-                        <DitherMetricTile
-                            label="Players now"
-                            value={isOnline && (server.framework !== "Velocity" || liveStats?.playersKnown) ? (liveStats?.playerCount ?? 0) : "-"}
-                            suffix={isOnline && server.framework !== "Velocity" ? "/ " + (liveStats?.maxPlayers ?? 20) : undefined}
-                            detail={isOnline ? server.framework === "Velocity" ? liveStats?.playersKnown ? "Players connected to proxy" : "Waiting for proxy player count" : "Live player count" : "Server offline"}
-                            data={server.framework === "Velocity" && !liveStats?.playersKnown ? [] : overviewHistory.map((point) => point.players)}
-                            color="blue"
-                            trendIntent="higher"
-                        />
-                        <DitherMetricTile
-                            label="Memory usage"
-                            value={isOnline && memoryUsed != null ? formatRam(memoryUsed) : "-"}
-                            detail={isOnline && memoryUsed != null
-                                ? (processMemory != null ? "Process RAM · " : "JVM heap · ") + formatRam(memoryMax ?? server.ramMB) + " heap limit"
-                                : isOnline ? "Waiting for memory sample" : formatRam(server.ramMB) + " heap limit"}
-                            data={overviewHistory.map((point) => point.memory).filter((value): value is number => value != null)}
-                            trendFormatter={formatRam}
-                            color="purple"
-                            trendIntent="lower"
-                        />
-                        <DitherMetricTile
-                            label={server.framework === "Velocity" ? "Proxy runtime" : "Tick rate"}
-                            value={server.framework === "Velocity" ? currentStatus : isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
-                            suffix={server.framework === "Velocity" ? undefined : liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
-                            detail={server.framework === "Velocity" ? "No Minecraft tick loop" : liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
-                            data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
-                            color="green"
-                            precision={1}
-                            trendIntent="higher"
-                        />
-                        <DitherMetricTile
-                            label="Storage"
-                            value={diskUsage !== null ? formatBytes(diskUsage) : diskUsageLoading ? "..." : "-"}
-                            detail="Server files on disk"
-                            data={overviewHistory.map((point) => point.storage).filter((value): value is number => value != null)}
-                            trendFormatter={formatBytes}
-                            trendThreshold={1024}
-                            showChart={false}
-                            trendIntent="neutral"
-                        />
-                    </div>
+                    <ServerOverviewMetrics
+                        serverId={id}
+                        framework={server.framework}
+                        ramMB={server.ramMB}
+                        currentStatus={currentStatus}
+                        diskUsage={diskUsage}
+                        diskUsageLoading={diskUsageLoading}
+                    />
                     {/* Console - isolated component with its own state */}
-                    <ConsoleTab serverId={id || ""} isOnline={isOnline} />
+                    <ConsoleTab serverId={id} isOnline={isOnline} />
                 </TabsContent>
 
                 {/* Properties Tab */}
                 <TabsContent value="properties" className="mt-0 px-8 pt-6">
-                    {server.framework==="Velocity" ? <VelocityPropertiesTab key={server.id} server={storeServer??server} onSaved={handleLoadProperties} /> : <Card>
+                    {server.framework==="Velocity" ? <VelocityPropertiesTab key={server.id} server={server} onSaved={handleLoadProperties} /> : <Card>
                         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                             <div>
                                 <CardTitle>Server Properties</CardTitle>
@@ -2381,7 +2156,7 @@ export function ServerDetailPage() {
                                     disabled={propsSaving}
                                 >
                                     {propsSaving ? (
-                                        <Spinner className="mr-2" />
+                                        <Spinner />
                                     ) : (
                                         <Save className="h-4 w-4 mr-1" />
                                     )}
@@ -2390,18 +2165,6 @@ export function ServerDetailPage() {
                             </div>
                         </CardHeader>
                         <CardContent>
-                            {propsSuccess && (
-                                <Alert className="mb-4 border-primary/30 bg-primary/10">
-                                    <CheckCircle2 className="h-4 w-4 text-primary" />
-                                    <AlertTitle className="text-primary">
-                                        Saved
-                                    </AlertTitle>
-                                    <AlertDescription className="text-muted-foreground">
-                                        Restart the server for changes to take
-                                        effect.
-                                    </AlertDescription>
-                                </Alert>
-                            )}
                             {properties.length === 0 ? (
                                 <div className="flex items-center gap-2 text-muted-foreground text-sm">
                                     <Info className="h-4 w-4" />
@@ -2435,6 +2198,7 @@ export function ServerDetailPage() {
                                                                 onChange={(e) => {
                                                                     const updated = [...properties]
                                                                     updated[index] = { ...updated[index], value: e.target.value }
+                                                                    ++propertiesRequest.current
                                                                     setProperties(updated)
                                                                 }}
                                                                 className="h-8 font-mono text-xs"
@@ -2472,8 +2236,8 @@ export function ServerDetailPage() {
                                 <Button
                                     size="sm"
                                     className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                    onClick={handleSaveWhitelist}
-                                    disabled={whitelistSaving}
+                                    onClick={() => void savePlayerList("whitelist")}
+                                    disabled={!whitelistLoaded || whitelistSaving}
                                 >
                                     {whitelistSaving ? (
                                         <Spinner className="mr-1" />
@@ -2486,6 +2250,7 @@ export function ServerDetailPage() {
                             <CardContent className="flex flex-col gap-3">
                                 <div className="flex gap-2">
                                     <Input
+                                        disabled={!whitelistLoaded}
                                         value={whitelistInput}
                                         onChange={(e) =>
                                             setWhitelistInput(e.target.value)
@@ -2528,7 +2293,7 @@ export function ServerDetailPage() {
                                             className="flex items-center justify-between rounded-lg bg-muted/50 border border-border px-3 py-1.5 text-xs"
                                         >
                                             <span>{player}</span>
-                                            <button
+                                            <button aria-label={"Remove " + player + " from whitelist"}
                                                 className="text-muted-foreground/60 hover:text-rose-400 transition"
                                                 onClick={() =>
                                                     setWhitelist((prev) =>
@@ -2566,8 +2331,8 @@ export function ServerDetailPage() {
                                 <Button
                                     size="sm"
                                     className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                    onClick={handleSaveBanlist}
-                                    disabled={banlistSaving}
+                                    onClick={() => void savePlayerList("banlist")}
+                                    disabled={!banlistLoaded || banlistSaving}
                                 >
                                     {banlistSaving ? (
                                         <Spinner className="mr-1" />
@@ -2580,6 +2345,7 @@ export function ServerDetailPage() {
                             <CardContent className="flex flex-col gap-3">
                                 <div className="flex gap-2">
                                     <Input
+                                        disabled={!banlistLoaded}
                                         value={banlistInput}
                                         onChange={(e) =>
                                             setBanlistInput(e.target.value)
@@ -2622,7 +2388,7 @@ export function ServerDetailPage() {
                                             className="flex items-center justify-between rounded-lg bg-muted/50 border border-border px-3 py-1.5 text-xs"
                                         >
                                             <span>{player}</span>
-                                            <button
+                                            <button aria-label={"Remove " + player + " from banlist"}
                                                 className="text-muted-foreground/60 hover:text-rose-400 transition"
                                                 onClick={() =>
                                                     setBanlist((prev) =>
@@ -2674,7 +2440,6 @@ export function ServerDetailPage() {
                                             value={modrinthQuery}
                                             onChange={(e) => {
                                                 setModrinthQuery(e.target.value)
-                                                setModrinthPage(0)
                                             }}
                                             onKeyDown={(e) => {
                                                 if (e.key === "Enter") {
@@ -2686,7 +2451,6 @@ export function ServerDetailPage() {
                                         />
                                         <Select value={modrinthSort} onValueChange={(value) => {
                                             setModrinthSort(value as typeof modrinthSort)
-                                            setModrinthPage(0)
                                         }}>
                                             <SelectTrigger className="h-9 w-[140px]">
                                                 <SelectValue />
@@ -2704,7 +2468,7 @@ export function ServerDetailPage() {
                                             onClick={() => handleSearchModrinth()}
                                             disabled={modrinthLoading}
                                         >
-                                            {modrinthLoading ? <Spinner className="mr-2" /> : <Search className="h-4 w-4 mr-2" />}
+                                            {modrinthLoading ? <Spinner /> : <Search className="h-4 w-4" />}
                                             Search
                                         </Button>
                                     </div>
@@ -2756,7 +2520,9 @@ export function ServerDetailPage() {
                                                     role="button"
                                                     tabIndex={0}
                                                     onKeyDown={(e) => {
-                                                        if (e.key === "Enter") handleOpenModrinthDetails(hit)
+                                                        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
+                                                        e.preventDefault()
+                                                        void handleOpenModrinthDetails(hit)
                                                     }}
                                                 >
                                                     {/* Left: Icon Frame */}
@@ -2889,7 +2655,7 @@ export function ServerDetailPage() {
                                                                 </Button>
                                                             ) : modrinthInstalling[hit.projectId] ? (
                                                                 <Button size="sm" variant="outline" className="h-7 text-xs" disabled>
-                                                                    <Spinner className="mr-1.5 h-3 w-3" />
+                                                                    <Spinner className="h-3 w-3" />
                                                                     Downloading
                                                                 </Button>
                                                             ) : (
@@ -2903,7 +2669,7 @@ export function ServerDetailPage() {
                                                                         handleOpenModrinthInstall(hit)
                                                                     }}
                                                                 >
-                                                                    <Download className="h-3.5 w-3.5 mr-1.5" />
+                                                                    <Download className="h-3.5 w-3.5" />
                                                                     Install
                                                                 </Button>
                                                             )}
@@ -2979,6 +2745,7 @@ export function ServerDetailPage() {
                                     <Button
                                         size="sm"
                                         variant="ghost"
+                                        aria-label="Refresh installed content"
                                         onClick={loadModrinthInstalls}
                                         disabled={modrinthInstallsLoading}
                                     >
@@ -2986,11 +2753,12 @@ export function ServerDetailPage() {
                                     </Button>
                                 </CardHeader>
                                 <CardContent className="flex flex-col gap-2 pt-4">
+                                    {installsError && <p role="alert" className="text-sm text-destructive">{installsError}</p>}
                                     {modrinthInstallsLoading ? (
                                         <div className="flex items-center justify-center py-10">
                                             <Spinner className="text-primary" />
                                         </div>
-                                    ) : modrinthInstalls.length === 0 ? (
+                                    ) : installsError && !modrinthInstalls.length ? null : modrinthInstalls.length === 0 ? (
                                         <div className="rounded-lg border border-dashed border-border bg-background/40 px-3 py-8 text-center text-xs text-muted-foreground">
                                             No installs yet.
                                         </div>
@@ -3006,7 +2774,9 @@ export function ServerDetailPage() {
                                                     onMouseEnter={() => handlePrefetchModrinthDetails(entry.projectId)}
                                                     onFocus={() => handlePrefetchModrinthDetails(entry.projectId)}
                                                     onKeyDown={(e) => {
-                                                        if (e.key === "Enter") handleOpenModrinthDetails(entry)
+                                                        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
+                                                        e.preventDefault()
+                                                        void handleOpenModrinthDetails(entry)
                                                     }}
                                                 >
                                                     <div className="flex items-center gap-3 min-w-0">
@@ -3089,6 +2859,7 @@ export function ServerDetailPage() {
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        aria-label="Refresh folder"
                                         onClick={() => handleLoadFiles(currentPath)}
                                     >
                                         <RefreshCw className="h-4 w-4" />
@@ -3112,7 +2883,7 @@ export function ServerDetailPage() {
                                         root
                                     </button>
                                     {pathSegments.map((segment, i) => (
-                                        <span key={i} className="flex items-center gap-1">
+                                        <span key={pathSegments.slice(0, i + 1).join("/")} className="flex items-center gap-1">
                                             <ChevronRight className="h-3 w-3 text-muted-foreground/60" />
                                             <button
                                                 className="text-primary hover:underline"
@@ -3128,6 +2899,7 @@ export function ServerDetailPage() {
                                     ))}
                                 </div>
 
+                                {listingError && <p role="alert" className="mb-2 text-sm text-destructive">{listingError}</p>}
                                 {filesLoading ? (
                                     <div className="flex items-center justify-center py-12">
                                         <Spinner className="text-primary" />
@@ -3136,7 +2908,7 @@ export function ServerDetailPage() {
                                     <div className="flex flex-col gap-1 max-h-[520px] overflow-auto">
                                         {/* Go up (..) */}
                                         {currentPath && (
-                                            <button
+                                            <button aria-label="Go to parent folder"
                                                 className="flex items-center gap-3 rounded-lg px-3 py-2 text-left transition hover:bg-muted/50"
                                                 onClick={handleNavigateUp}
                                             >
@@ -3194,84 +2966,7 @@ export function ServerDetailPage() {
                             </CardContent>
                         </Card>
 
-                        <Card>
-                            <CardHeader className="flex flex-row items-center justify-between">
-                                <div>
-                                    <CardTitle>Quick Editor</CardTitle>
-                                    <CardDescription>
-                                        Edit server files without leaving the app
-                                    </CardDescription>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => selectedFilePath && handleOpenFile(selectedFilePath, selectedFileMeta || undefined)}
-                                        disabled={!selectedFilePath || fileLoading}
-                                    >
-                                        <RefreshCw className="h-4 w-4" />
-                                    </Button>
-                                    <Button
-                                        className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                        size="sm"
-                                        onClick={handleSaveFile}
-                                        disabled={!selectedFilePath || !fileDirty || fileSaving}
-                                    >
-                                        {fileSaving ? <Spinner className="mr-2" /> : <Save className="h-4 w-4 mr-1" />}
-                                        Save
-                                    </Button>
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                {fileError && (
-                                    <Alert className="mb-4 border-destructive/30 bg-destructive/10">
-                                        <AlertTitle className="text-destructive">Editor error</AlertTitle>
-                                        <AlertDescription className="text-destructive/80">
-                                            {fileError}
-                                        </AlertDescription>
-                                    </Alert>
-                                )}
-                                {!selectedFilePath ? (
-                                    <div className="flex flex-col items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
-                                        <FileText className="h-5 w-5" />
-                                        <span>Select a file to start editing</span>
-                                    </div>
-                                ) : (
-                                    <div className="flex flex-col gap-3">
-                                        <div className="flex items-center justify-between text-xs text-muted-foreground">
-                                            <span className="truncate">{selectedFilePath}</span>
-                                            {selectedFileMeta && (
-                                                <span>
-                                                    {formatFileSize(selectedFileMeta.size)}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <div className="console-surface rounded-xl border border-border">
-                                            {fileLoading ? (
-                                                <div className="flex items-center justify-center py-16">
-                                                    <Spinner className="text-primary" />
-                                                </div>
-                                            ) : (
-                                                <textarea
-                                                    value={fileContent}
-                                                    onChange={(e) => {
-                                                        setFileContent(e.target.value)
-                                                        setFileDirty(true)
-                                                    }}
-                                                    spellCheck={false}
-                                                    className="h-[360px] w-full resize-none bg-transparent p-3 text-xs font-mono text-foreground/90 outline-none select-text"
-                                                />
-                                            )}
-                                        </div>
-                                        {fileDirty && (
-                                            <div className="text-[11px] text-primary">
-                                                Unsaved changes
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </CardContent>
-                        </Card>
+                    <QuickEditor store={fileStore} />
                     </div>
 
                     {/* File Context Menu & Modals */}
@@ -3296,14 +2991,15 @@ export function ServerDetailPage() {
                                 <DialogDescription>Enter a new name for the file.</DialogDescription>
                             </DialogHeader>
                             <Input 
-                                value={fileActionInput} 
+                                aria-label="File name"
+                                value={fileActionInput}
                                 onChange={(e) => setFileActionInput(e.target.value)} 
                                 className="border-border font-mono" 
                             />
-                            <div className="flex justify-end gap-2 mt-4">
+                            <DialogFooter>
                                 <Button variant="ghost" onClick={() => setFileRenameDialogOpen(false)}>Cancel</Button>
-                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={confirmRename}>Rename</Button>
-                            </div>
+                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("rename")}>Rename</Button>
+                            </DialogFooter>
                         </DialogContent>
                     </Dialog>
 
@@ -3314,14 +3010,15 @@ export function ServerDetailPage() {
                                 <DialogDescription>Enter a name for the copy.</DialogDescription>
                             </DialogHeader>
                             <Input 
-                                value={fileActionInput} 
+                                aria-label="File name"
+                                value={fileActionInput}
                                 onChange={(e) => setFileActionInput(e.target.value)} 
                                 className="border-border font-mono" 
                             />
-                            <div className="flex justify-end gap-2 mt-4">
+                            <DialogFooter>
                                 <Button variant="ghost" onClick={() => setFileDuplicateDialogOpen(false)}>Cancel</Button>
-                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={confirmDuplicate}>Duplicate</Button>
-                            </div>
+                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("copy")}>Duplicate</Button>
+                            </DialogFooter>
                         </DialogContent>
                     </Dialog>
 
@@ -3336,7 +3033,7 @@ export function ServerDetailPage() {
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                                 <AlertDialogCancel className="border-border bg-muted/50 text-foreground hover:bg-muted/50 hover:text-foreground">Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={confirmDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+                                <AlertDialogAction onClick={() => void changeFile("delete")} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
                             </AlertDialogFooter>
                         </AlertDialogContent>
                     </AlertDialog>
@@ -3355,55 +3052,32 @@ export function ServerDetailPage() {
                                 Enter a name for this backup.
                             </DialogDescription>
                         </DialogHeader>
-                        <div className="grid gap-4 py-4">
+                        <div className="grid gap-4">
                             <div className="grid gap-2">
-                                <label htmlFor="name" className="text-sm font-medium">Backup Name (Optional)</label>
+                                <label htmlFor="backup-name" className="text-sm font-medium leading-5">Backup name (optional)</label>
                                 <Input 
-                                    id="name" 
+                                    id="backup-name"
                                     value={newBackupName} 
                                     onChange={(e) => setNewBackupName(e.target.value)} 
                                     placeholder="e.g. Before Mod Update" 
                                 />
                             </div>
                         </div>
-                        <div className="flex justify-end gap-2">
+                        <DialogFooter>
                             <Button variant="ghost" onClick={() => setCreateBackupDialogOpen(false)}>Cancel</Button>
                             <Button onClick={handleCreateBackup} disabled={creatingBackup} className="bg-primary hover:bg-primary/90">
-                                {creatingBackup && <Spinner className="mr-2" />}
+                                {creatingBackup && <Spinner />}
                                 Create
                             </Button>
-                        </div>
+                        </DialogFooter>
                     </DialogContent>
                 </Dialog>
 
                 {/* Settings Tab */}
                 <TabsContent value="settings" className="mt-0 px-8 pt-6 space-y-8 pb-10 max-h-[75vh] overflow-y-auto pr-2">
                     
-                    {/* Fixed Success Alert */}
-                    {settingsSuccess && (
-                        <div className="fixed bottom-6 right-6 z-50 w-[380px] animate-in slide-in-from-bottom-5 fade-in duration-300">
-                             <Alert className="border-primary/40 bg-primary/10 text-primary shadow-xl">
-                                <CheckCircle2 className="h-4 w-4" />
-                                <AlertTitle>Success</AlertTitle>
-                                <AlertDescription>
-                                    {isOnline
-                                        ? "Settings saved. RAM changes will apply on next server restart."
-                                        : "Settings saved. RAM changes will apply on next server start."}
-                                </AlertDescription>
-                                <AlertAction>
-                                    <Button variant="ghost" size="icon" className="-mt-2 -mr-2 h-8 w-8 text-primary/60 hover:text-primary" onClick={() => setSettingsSuccess(false)}>
-                                        <X className="h-4 w-4" />
-                                    </Button>
-                                </AlertAction>
-                             </Alert>
-                        </div>
-                    )}
-
                     {server.framework === "Fabric" && (
-                        <FabricLoaderSettings key={server.id} server={server} onUpdated={async () => {
-                            setServer(await window.context.getServer(server.id))
-                            await refreshServers()
-                        }} />
+                        <FabricLoaderSettings key={server.id} server={server} onUpdated={refreshServers} />
                     )}
 
                     {/* Section: General */}
@@ -3461,7 +3135,7 @@ export function ServerDetailPage() {
                                             className="flex-1 border-border hover:bg-muted/50"
                                             onClick={() => id && window.context.openServerFolder(id)}
                                         >
-                                            <FolderOpen className="h-4 w-4 mr-2" />
+                                            <FolderOpen className="h-4 w-4" />
                                             Folder
                                         </Button>
                                         <Button
@@ -3470,7 +3144,7 @@ export function ServerDetailPage() {
                                             className="flex-1 border-border hover:bg-muted/50"
                                             onClick={() => handleLoadFiles(currentPath)}
                                         >
-                                            <RefreshCw className="h-4 w-4 mr-2" />
+                                            <RefreshCw className="h-4 w-4" />
                                             Refresh
                                         </Button>
                                     </div>
@@ -3496,9 +3170,9 @@ export function ServerDetailPage() {
                                 <CardContent className="flex flex-col gap-6">
                                     <div className="grid gap-3">
                                         <div className="flex items-center gap-2">
-                                            <label className="text-[12.5px] font-medium text-muted-foreground">
+                                            <span id="ram-label" className="text-[12.5px] font-medium text-muted-foreground">
                                                 Allocated Memory (RAM)
-                                            </label>
+                                            </span>
                                             <TooltipProvider>
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
@@ -3517,7 +3191,7 @@ export function ServerDetailPage() {
                                                 value={ramOption}
                                                 onValueChange={setRamOption}
                                             >
-                                                <SelectTrigger className="w-[180px]">
+                                                <SelectTrigger aria-labelledby="ram-label" className="w-[180px]">
                                                     <SelectValue />
                                                 </SelectTrigger>
                                                 <SelectContent>
@@ -3529,7 +3203,7 @@ export function ServerDetailPage() {
                                             </Select>
                                             {ramOption === "custom" && (
                                                 <div className="flex-1 flex items-center gap-2">
-                                                    <Input
+                                                    <Input aria-label="Custom memory in MB"
                                                         type="number"
                                                         min={512}
                                                         max={maxRamMB}
@@ -3545,10 +3219,10 @@ export function ServerDetailPage() {
                                         </div>
                                     </div>
                                     <div className="grid gap-3">
-                                        <label className="text-[12.5px] font-medium text-muted-foreground">
+                                        <label htmlFor="server-java" className="text-[12.5px] font-medium text-muted-foreground">
                                             Java Executable
                                         </label>
-                                        <Input
+                                        <Input id="server-java"
                                             placeholder="System default (java)"
                                             value={javaPath}
                                             onChange={(e) => setJavaPath(e.target.value)}
@@ -3561,7 +3235,7 @@ export function ServerDetailPage() {
                                         disabled={settingsSaving}
                                     >
                                         {settingsSaving ? (
-                                            <Spinner className="mr-2" />
+                                            <Spinner />
                                         ) : (
                                             <Save className="h-4 w-4 mr-1" />
                                         )}
@@ -3607,11 +3281,11 @@ export function ServerDetailPage() {
                                     </div>
                                     {autoBackupEnabled && (
                                         <div className="grid gap-2">
-                                            <label className="text-[12.5px] font-medium text-muted-foreground">
+                                            <label htmlFor="backup-hours" className="text-[12.5px] font-medium text-muted-foreground">
                                                 Interval
                                             </label>
                                             <div className="flex items-center gap-2">
-                                                <Input
+                                                <Input id="backup-hours"
                                                     type="number"
                                                     min={1}
                                                     max={168}
@@ -3630,7 +3304,7 @@ export function ServerDetailPage() {
                                             disabled={settingsSaving}
                                             variant="outline"
                                         >
-                                            {settingsSaving ? <Spinner className="mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                                            {settingsSaving ? <Spinner /> : <Save className="h-4 w-4" />}
                                             Save Backup Config
                                         </Button>
                                     </div>
@@ -3657,7 +3331,7 @@ export function ServerDetailPage() {
                                             {/* Progress Bar */}
                                             <div className="w-full bg-muted rounded-full h-2.5">
                                                 <div
-                                                    className="bg-primary h-2.5 rounded-full transition-all duration-300"
+                                                    className="bg-primary h-2.5 rounded-full transition-[width] motion-reduce:transition-none duration-300"
                                                     style={{ width: `${Math.max(0, backupPercent)}%` }}
                                                 ></div>
                                             </div>
@@ -3694,7 +3368,7 @@ export function ServerDetailPage() {
                                             className="h-12 w-full"
                                             onClick={() => setCreateBackupDialogOpen(true)}
                                         >
-                                            <Plus className="h-4 w-4 mr-2" />
+                                            <Plus className="h-4 w-4" />
                                             New Backup
                                         </Button>
                                     )}
@@ -3714,7 +3388,7 @@ export function ServerDetailPage() {
                                         {backups.length} snapshot{backups.length !== 1 ? 's' : ''} available
                                     </CardDescription>
                                 </div>
-                                <Button variant="ghost" size="icon" onClick={loadBackups} disabled={backupsLoading}>
+                                <Button aria-label="Refresh backups" variant="ghost" size="icon" onClick={loadBackups} disabled={backupsLoading}>
                                     <RefreshCw className={`h-4 w-4 ${backupsLoading ? "animate-spin" : ""}`} />
                                 </Button>
                             </CardHeader>
@@ -3731,7 +3405,7 @@ export function ServerDetailPage() {
                                 ) : (
                                     <div className="flex flex-col gap-2 max-h-[300px] overflow-auto pr-2 custom-scrollbar">
                                         {backups.map((backup) => (
-                                            <div key={backup.filename} className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border group hover:border-border transition-all">
+                                            <div key={backup.filename} className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border group hover:border-border transition-colors">
                                                 <div className="flex items-center gap-3">
                                                     <div className={`h-8 w-8 rounded-md flex items-center justify-center ${backup.type === 'auto' ? 'bg-[hsl(var(--chart-3))]/10 text-[hsl(var(--chart-3))]' : 'bg-primary/10 text-primary'}`}>
                                                         {backup.type === 'auto' ? <Clock className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
@@ -3749,7 +3423,7 @@ export function ServerDetailPage() {
                                                     <TooltipProvider>
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
-                                                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setBackupActionTarget({ kind: "restore", backup })}>
+                                                                <Button aria-label={"Restore " + backup.filename} variant="ghost" size="icon" className="h-7 w-7" onClick={() => setBackupActionTarget({ kind: "restore", backup })}>
                                                                     <RefreshCw className="h-3.5 w-3.5" />
                                                                 </Button>
                                                             </TooltipTrigger>
@@ -3759,7 +3433,7 @@ export function ServerDetailPage() {
                                                     <TooltipProvider>
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
-                                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive/70 hover:text-destructive hover:bg-destructive/10" onClick={() => setBackupActionTarget({ kind: "delete", backup })}>
+                                                                <Button aria-label={"Delete " + backup.filename} variant="ghost" size="icon" className="h-7 w-7 text-destructive/70 hover:text-destructive hover:bg-destructive/10" onClick={() => setBackupActionTarget({ kind: "delete", backup })}>
                                                                     <Trash2 className="h-3.5 w-3.5" />
                                                                 </Button>
                                                             </TooltipTrigger>
@@ -3792,7 +3466,7 @@ export function ServerDetailPage() {
                                     variant="destructive"
                                     onClick={() => setDeleteDialogOpen(true)}
                                 >
-                                    <Trash2 className="h-4 w-4 mr-2" />
+                                    <Trash2 className="h-4 w-4" />
                                     Delete Server
                                 </Button>
                             </CardContent>
@@ -3875,12 +3549,12 @@ export function ServerDetailPage() {
                                             className="bg-primary/15 text-primary hover:bg-primary/15 cursor-default w-full"
                                             disabled
                                         >
-                                            <Check className="h-4 w-4 mr-2" />
+                                            <Check className="h-4 w-4" />
                                             Installed
                                         </Button>
                                     ) : modrinthInstalling[modrinthDetail.projectId] ? (
                                         <Button variant="outline" disabled className="w-full">
-                                            <Spinner className="mr-2 h-4 w-4" />
+                                            <Spinner className="h-4 w-4" />
                                             Downloading
                                         </Button>
                                     ) : (
@@ -3900,7 +3574,7 @@ export function ServerDetailPage() {
                                                 })
                                             }
                                         >
-                                            <Download className="h-4 w-4 mr-2" />
+                                            <Download className="h-4 w-4" />
                                             Install
                                         </Button>
                                     )}
@@ -3912,7 +3586,7 @@ export function ServerDetailPage() {
                                             window.context?.openExternal?.(url)
                                         }}
                                     >
-                                        <Link className="h-4 w-4 mr-2" />
+                                        <Link className="h-4 w-4" />
                                         View on Modrinth
                                     </Button>
                                 </div>
@@ -4177,9 +3851,9 @@ export function ServerDetailPage() {
                             }
                         >
                             {modrinthInstallTarget && modrinthInstalling[modrinthInstallTarget.projectId] ? (
-                                <Spinner className="mr-2 h-4 w-4" />
+                                <Spinner className="h-4 w-4" />
                             ) : (
-                                <Download className="mr-2 h-4 w-4" />
+                                <Download className="h-4 w-4" />
                             )}
                             {server.framework === "Fabric" ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>
@@ -4232,7 +3906,7 @@ export function ServerDetailPage() {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Minecraft EULA</AlertDialogTitle>
                         <AlertDialogDescription className="text-muted-foreground">
-                            By starting this server, you agree to the{" "}
+                            You must accept the{" "}
                             <a
                                 href="https://aka.ms/MinecraftEULA"
                                 target="_blank"
@@ -4241,7 +3915,7 @@ export function ServerDetailPage() {
                             >
                                 Minecraft End User License Agreement
                             </a>
-                            . You must accept the EULA before the server can start.
+                            {" "}before starting this server.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -4272,10 +3946,10 @@ export function ServerDetailPage() {
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <div className="space-y-3 py-4">
-                        <label className="text-sm font-medium text-foreground/80">
+                        <label htmlFor="ngrok-token" className="text-sm font-medium text-foreground/80">
                             Ngrok Authtoken <span className="text-destructive">*</span>
                         </label>
-                        <Input
+                        <Input id="ngrok-token"
                             type="password"
                             placeholder="Enter your ngrok authtoken"
                             value={ngrokAuthtoken}
@@ -4348,7 +4022,7 @@ export function ServerDetailPage() {
                                     <>
                                         <div className="h-2 w-full rounded-full bg-muted/50 overflow-hidden">
                                             <div
-                                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                                className="h-full bg-primary rounded-full transition-[width] motion-reduce:transition-none duration-300"
                                                 style={{ width: `${ngrokInstallProgress}%` }}
                                             />
                                         </div>

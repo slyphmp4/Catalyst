@@ -9,6 +9,7 @@ import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
 import { assertRegularServerFile,resolveSafeServerPath } from "./safety";
 import { readVelocityConnection } from "./velocity-config";
+import { hasNgrokTunnel, isNgrokPortReserved, stopNgrokTunnel } from "./ngrok-tunnels";
 
 type Original = { ip:string|null; port:string|null; online:string|null; enabled:string|null; secret:string|null; velocityOnline:string|null };
 type Backend = {id:string;alias:string;port:number;original:Original};
@@ -185,7 +186,7 @@ async function choosePort(servers:ServerRecord[],state:State):Promise<number>{
     if(s.framework==="Velocity")used.add((await readVelocityConnection(s.serverPath)).port);
     else {const text=await readOptional(resolveSafeServerPath(s.serverPath,"server.properties"))??"";const p=Number(property(text,"server-port")??25565);if(validPort(p))used.add(p);}
   }
-  for(let p=25566;p<=25665;p++)if(!used.has(p)&&await free(p))return p;
+  for(let p=25566;p<=25665;p++)if(!used.has(p)&&!isNgrokPortReserved(p)&&await free(p))return p;
   throw new Error("No free local backend port");
 }
 function aliasFor(server:ServerRecord,existing:Backend[]){
@@ -265,7 +266,12 @@ export async function changeVelocityNetwork(records:ServerRecord[],proxyId:strin
       if(action.type==="attach"){
         if(existing||state.networks.some(n=>n.backends.some(b=>b.id===backend.id)))throw new Error("Backend is already connected to a proxy");
         if(!online)throw new Error("Automatic linking requires proxy online-mode = true");
-        if(backend.useNgrok||backend.ngrokUrl)throw new Error("Disable the backend tunnel before linking");
+        // useNgrok is a preference and ngrokUrl can be from a previous session.
+        // The live reservation also covers startup before the public URL arrives.
+        if (hasNgrokTunnel(backend.id) && action.stopTunnel !== true) {
+          return { success: false, code: "BACKEND_TUNNEL_ACTIVE",
+            error: "This server still has an ngrok tunnel. Stop it to route players through Velocity." };
+        }
         const spigot=await readOptional(resolveSafeServerPath(backend.serverPath,"spigot.yml"));
         if(spigot&&yamlField(spigot,["settings","bungeecord"]).value==="true")throw new Error("Disable existing BungeeCord forwarding first");
         const port=await choosePort(records,state);
@@ -288,6 +294,15 @@ export async function changeVelocityNetwork(records:ServerRecord[],proxyId:strin
     const route={file:configFile,before:config,after:afterConfig};
     if(action.type==="detach")changes.unshift(route);else changes.push(route);
     changes.push({file,before,after:JSON.stringify(state,null,2)});
+    // Only the explicit retry may stop this backend's tunnel. Both lifecycle
+    // locks and the network reservation stay held through confirmation and commit.
+    if (action.type === "attach" && action.stopTunnel === true && hasNgrokTunnel(backend.id)) {
+      const result = await stopNgrokTunnel(backend.id);
+      if (!result.success || hasNgrokTunnel(backend.id)) {
+        return { success: false, code: "BACKEND_TUNNEL_ACTIVE",
+          error: result.error ?? "The ngrok tunnel is still running. No link was saved." };
+      }
+    }
     await commit(file,changes);
     return {success:true};
   }catch(e){return {success:false,error:e instanceof Error?e.message:String(e)};}
@@ -301,15 +316,19 @@ export async function validateNetworkStart(server:ServerRecord,records:ServerRec
   const state=await load(file);
   const network=state.networks.find(n=>n.proxyId===server.id||n.backends.some(b=>b.id===server.id));
   if(!network)return;
-  const proxy=records.find(s=>s.id===network.proxyId&&s.framework==="Velocity");
-  if(!proxy)throw new Error("Linked Velocity proxy is missing");
+  const recordsById = new Map(records.map(record => [record.id, record]));
+  const proxy = recordsById.get(network.proxyId);
+  if (proxy?.framework !== "Velocity") throw new Error("Linked Velocity proxy is missing");
   const config=await readOptional(resolveSafeServerPath(proxy.serverPath,"velocity.toml"));
   const secret=(await readOptional(resolveSafeServerPath(proxy.serverPath,"forwarding.secret")))?.trim();
   if(!config||!secret||!(/^[a-f0-9]{64}$/.test(secret))||!proxySettings(config))throw new Error("Managed proxy configuration or authentication is invalid");
   rewriteVelocityRoutes(config,network.backends,network.backends);
   for(const link of network.backends){
-    const backend=records.find(s=>s.id===link.id);
+    const backend = recordsById.get(link.id);
     if(!backend)throw new Error("Linked backend is missing");
+    if (hasNgrokTunnel(link.id) || isNgrokPortReserved(link.port)) {
+      throw new Error("An ngrok tunnel targets " + backend.name + ". Stop it before starting the network.");
+    }
     const props=await readOptional(resolveSafeServerPath(backend.serverPath,"server.properties"));
     const paper=await readOptional(resolveSafeServerPath(backend.serverPath,"config/paper-global.yml"));
     if(!props||!paper||property(props,"server-ip")!=="127.0.0.1"||property(props,"server-port")!==String(link.port)||property(props,"online-mode")!=="false"||

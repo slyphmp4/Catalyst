@@ -3,6 +3,9 @@ import {expect,test,vi} from "vitest";
 import fs from "fs/promises";
 import path from "path";
 import os from "os";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { hasNgrokTunnel, startTrackedTunnel } from "../../../main/lib/ngrok-tunnels";
 vi.mock("electron",()=>({app:{getPath:()=>"unused-electron-profile"}}));
 import {buildPaperForwarding,unlinkPaperForwarding,changeVelocityNetwork,decorateNetworkRecords,validateNetworkStart,parseNetworkState} from "../../../main/lib/velocity-network";
 import type {ServerRecord} from "@shared/types";
@@ -30,6 +33,9 @@ test("changes only forwarding fields and restores standalone settings without lo
 test("attaches, assigns distinct local ports, promotes lobby, detaches and decorates records",async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),"catalyst-network-"));
  const proxy=record(root,"proxy","Proxy","Velocity"),a=record(root,"a","Lobby","Paper"),b=record(root,"b","Lobby","Purpur");
+ // A previously shared Purpur server must link even when both legacy fields remain.
+ b.useNgrok=true;
+ b.ngrokUrl="expired.invalid:12345";
  const records=[proxy,a,b],file=path.join(root,"registry.json");
  try{
   for(const s of records)await fs.mkdir(s.serverPath);
@@ -77,4 +83,43 @@ test("does not rewrite external routes or mutate a running server; journal block
   await fs.writeFile(file+".pending","unfinished");
   await expect(validateNetworkStart(backend,records,file)).rejects.toThrow("Unfinished proxy network");
  }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test("requires explicit consent and confirmed ngrok exit before linking a stopped Purpur server", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "catalyst-ngrok-"));
+  const proxy = record(root, "proxy", "Proxy", "Velocity");
+  const server = record(root, "backend", "Vanilla", "Purpur");
+  const file = path.join(root, "registry.json");
+  const config = path.join(proxy.serverPath, "velocity.toml");
+  const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => false) });
+  const attach = (stopTunnel = false, busy = false) => changeVelocityNetwork(
+    [proxy, server], proxy.id, { type: "attach", backendId: server.id, stopTunnel }, () => busy, file
+  );
+  try {
+    await Promise.all([proxy,server].map(s => fs.mkdir(s.serverPath)));
+    await fs.writeFile(config, template);
+    await fs.writeFile(path.join(proxy.serverPath,"forwarding.secret"), secret);
+    // The pending tunnel has no URL or saved settings yet.
+    const starting = startTrackedTunnel(server.id, 25565, async () => () => child as unknown as ChildProcess);
+    expect(await attach()).toMatchObject({success:false,code:"BACKEND_TUNNEL_ACTIVE"});
+    expect(await attach(true,true)).toMatchObject({success:false});
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(await attach(true)).toMatchObject({success:false,code:"BACKEND_TUNNEL_ACTIVE"});
+    expect(hasNgrokTunnel(server.id)).toBe(true);
+    let signal!: () => void;
+    const requested = new Promise<void>(resolve => { signal = resolve; });
+    child.kill.mockImplementation(() => { signal(); return true; });
+    const retry = attach(true);
+    await requested;
+    expect(await fs.readFile(config, "utf8")).toBe(template);
+    await expect(fs.stat(file)).rejects.toMatchObject({code:"ENOENT"});
+    expect(await attach()).toMatchObject({success:false,error:expect.stringContaining("in progress")});
+    child.emit("close");
+    expect(await retry).toEqual({success:true});
+    expect((await starting).success).toBe(false);
+    await validateNetworkStart(server, [proxy,server], file);
+  } finally {
+    child.emit("close");
+    await fs.rm(root, {recursive:true,force:true});
+  }
 });

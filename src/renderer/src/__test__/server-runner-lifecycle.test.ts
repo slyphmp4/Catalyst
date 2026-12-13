@@ -6,15 +6,19 @@ import type { BrowserWindow } from "electron";
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   getServer: vi.fn(),
+  getServers: vi.fn(async () => [] as unknown[]),
+  openTunnel: vi.fn(async () => ({success:true,publicUrl:"local.invalid:12345"})),
   updateStatus: vi.fn(async (_id: string, _status: string, _players?: string) => {}),
   ensureJava: vi.fn(),
   send: vi.fn(),
 }));
 vi.mock("child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("electron", () => ({}));
-vi.mock("../../../main/lib/velocity-network",()=>({validateNetworkStart:async()=>{}}));
+vi.mock("../../../main/lib/velocity-network",()=>({
+  validateNetworkStart:async()=>{}, assertNetworkTransactionClear:async()=>{}, reserveNetworkMutation:()=>()=>{},
+}));
 vi.mock("../../../main/lib/server-manager", () => ({
-  getServer: mocks.getServer, getServers: async () => [],
+  getServer: mocks.getServer, getServers: mocks.getServers,
   updateServerStatus: mocks.updateStatus, getServerProperties: async () => [],
   installCatalystPlugin: async () => true,
 }));
@@ -24,9 +28,11 @@ vi.mock("../../../main/lib/java-manager", () => ({
 vi.mock("../../../main/lib/restore-guard", () => ({ assertNoPendingRestore: async () => {} }));
 vi.mock("../../../main/lib/process-memory", () => ({ getProcessMemoryMB: async () => 200 }));
 vi.mock("../../../main/lib/ngrok-manager", () => ({
-  startNgrokTunnel: async () => ({success:false}), isNgrokEnabled: async () => false, isAuthtokenConfigured: async () => false,
+  startNgrokTunnel: mocks.openTunnel, isNgrokEnabled: async () => false, isAuthtokenConfigured: async () => false,
 }));
-import { startServer,stopServer,isRunning } from "../../../main/lib/server-runner";
+import { hasNgrokTunnel, startTrackedTunnel } from "../../../main/lib/ngrok-tunnels";
+import { consoleLog } from "../../../main/lib/console-log";
+import { startServer,stopServer,isRunning,startServerTunnel,sendCommand,getServerLogs } from "../../../main/lib/server-runner";
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -45,6 +51,7 @@ const window = { isDestroyed: () => false, webContents: { send: mocks.send } } a
 let child: FakeChild;
 beforeEach(() => {
   vi.useFakeTimers();
+  consoleLog.clear("test");
   vi.clearAllMocks();
   child = new FakeChild();
   mocks.spawn.mockReturnValue(child);
@@ -59,7 +66,8 @@ test("does not poll while Fabric is starting; recognizes readiness on stderr and
   child.stdout.write('[Server thread/INFO]: Done (1.234s) initializing a mod\n');
   await vi.advanceTimersByTimeAsync(120_000);
   expect(child.commands).toEqual([]);
-  expect(mocks.send).toHaveBeenCalledWith("consoleOutput","test",expect.objectContaining({text:expect.stringContaining("Startup has not completed")}));
+  expect(getServerLogs("test")).toContainEqual(expect.objectContaining({text:expect.stringContaining("Startup has not completed")}));
+  expect(mocks.send.mock.calls.some(([channel]) => channel === "consoleOutput")).toBe(false);
   child.stderr.write('[Server thread/INFO]: Done (12.345s)! For help, type "help"\n');
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.updateStatus).toHaveBeenCalledWith("test","Online","0/20");
@@ -131,4 +139,52 @@ test("publishes Fabric tick feedback and continues bounded polling after valid r
   expect(child.commands.filter(c=>c==="tick query")).toEqual(["tick query","tick query"]);
   child.close();
   await vi.advanceTimersByTimeAsync(0);
+});
+test("rejects tunnel requests for stopped or linked servers and ports owned by another backend",async()=>{
+  const server = {id:"test",framework:"Purpur",serverPath:"/test"};
+  const linked = { ...server, proxyLink:{port:25566} };
+  expect((await startServerTunnel("test",window,25565)).success).toBe(false);
+  await startServer("test",window);
+  mocks.getServers.mockResolvedValueOnce([linked]);
+  expect((await startServerTunnel("test",window,25565)).success).toBe(false);
+  mocks.getServers.mockResolvedValueOnce([server,{ ...linked,id:"other",proxyLink:{port:25565} }]);
+  expect((await startServerTunnel("test",window,25565)).success).toBe(false);
+  mocks.getServers.mockResolvedValueOnce([server]);
+  expect((await startServerTunnel("test",window,25566)).success).toBe(false);
+  expect(mocks.openTunnel).not.toHaveBeenCalled();
+  mocks.getServers.mockResolvedValueOnce([server]);
+  expect((await startServerTunnel("test",window,25565)).success).toBe(true);
+  expect(mocks.openTunnel).toHaveBeenCalledOnce();
+});
+
+test("closes a pending ngrok process when its JVM exits unexpectedly",async()=>{
+  await startServer("test",window);
+  const tunnel = new FakeChild();
+  const starting = startTrackedTunnel("test",25565,async()=>()=>tunnel as unknown as import("child_process").ChildProcess);
+  await vi.advanceTimersByTimeAsync(0);
+  child.close(1);
+  expect(tunnel.kill).toHaveBeenCalledOnce();
+  expect(hasNgrokTunnel("test")).toBe(true);
+  tunnel.close();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(hasNgrokTunnel("test")).toBe(false);
+  expect((await starting).success).toBe(false);
+});
+
+test("flushes final stdout/stderr fragments before exit and reports command delivery failures", async () => {
+  expect(sendCommand("test", "list")).toBe(false);
+  await startServer("test", window);
+  expect(sendCommand("test", "list")).toBe(true);
+  expect(child.commands).toEqual(["list"]);
+  child.stdout.write("output");
+  child.stderr.write("final error");
+  child.stdin.destroy();
+  expect(sendCommand("test", "list")).toBe(false);
+  child.close(1);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(getServerLogs("test").slice(-3)).toMatchObject([
+    { type: "stdout", text: "output" },
+    { type: "stderr", text: "final error" },
+    { type: "system", text: expect.stringContaining("exited with code 1") },
+  ]);
 });
