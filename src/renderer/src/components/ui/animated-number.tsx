@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import { motion, useSpring, useTransform } from "motion/react"
+import { motion, useReducedMotion, useSpring, useTransform } from "motion/react"
 
 interface AnimatedNumberProps {
     value: number
@@ -12,11 +12,13 @@ interface AnimatedNumberProps {
  * so there are no per-frame React re-renders.
  */
 export function AnimatedNumber({ value, format, className }: AnimatedNumberProps) {
+    const reduced = useReducedMotion()
     const spring = useSpring(value, { stiffness: 100, damping: 22 })
 
     useEffect(() => {
-        spring.set(value)
-    }, [spring, value])
+        if (reduced) spring.jump(value)
+        else spring.set(value)
+    }, [spring, value, reduced])
 
     const display = useTransform(spring, (v) =>
         format ? format(v) : Math.round(v).toLocaleString()

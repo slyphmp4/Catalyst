@@ -1,5 +1,6 @@
 "use client"
 
+import { bindCanvasFrames, type FrameRequest } from "./canvas-frames"
 import { type RefObject, useEffect, useMemo, useRef } from "react"
 import { type ChartContextValue, useChart } from "./chart-context"
 import {
@@ -23,10 +24,11 @@ type LoopArgs = {
   state: RefObject<ChartContextValue>
   targets: RefObject<Record<string, Surface>>
   stars: RefObject<Star[]>
+  wake: FrameRequest
 }
 
 /**
- * The requestAnimationFrame paint loop ? eases each series toward its target
+ * The requestAnimationFrame paint loop eases each series toward its target
  * surface, paints the dither fill (with the entrance reveal), then layers the
  * crosshair marker and winking stars on top. Lives outside the component so the
  * component stays small and this hot closure isn't re-created on every render.
@@ -40,6 +42,7 @@ function startCartesianLoop({
   state,
   targets,
   stars,
+  wake,
 }: LoopArgs): (() => void) | undefined {
   const c = canvas.getContext("2d")
   if (!c || cols <= 0 || rows <= 0) return undefined
@@ -62,7 +65,7 @@ function startCartesianLoop({
   const reduce = prefersReducedMotion()
   const EASE = reduce ? 1 : 0.18
   const animate = state.current.animate && !reduce
-  const duration = state.current.animationDuration
+  const duration = Math.max(1, state.current.animationDuration)
   const current: Record<string, Surface> = {}
 
   // `reveal` (0?1) sweeps the fill in left-to-right on first paint.
@@ -102,7 +105,6 @@ function startCartesianLoop({
     })
   }
 
-  let raf = 0
   let tick = 0
   let last = 0
   let animStart = 0
@@ -115,18 +117,8 @@ function startCartesianLoop({
   let lastSelected: string | null | undefined = Symbol() as never
 
   const draw = (now: number) => {
-    raf = requestAnimationFrame(draw)
     const s = state.current
     if (!s.ready) return
-    // Keep the bloom layer in sync with the crisp canvas while it's active.
-    if (bloomCtx) {
-      const on =
-        s.bloom !== "off" && (!s.bloomOnHover || s.isMouseInChart || s.hovered)
-      if (on) {
-        bloomCtx.clearRect(0, 0, cols, rows)
-        bloomCtx.drawImage(canvas, 0, 0)
-      }
-    }
     const tgt = targets.current
     if (s.revision !== lastRevision) {
       lastRevision = s.revision
@@ -182,7 +174,7 @@ function startCartesianLoop({
     const itTarget = s.isMouseInChart || s.hovered ? 1 : 0
     let settling = false
     if (Math.abs(intensity - itTarget) > 0.001) {
-      intensity += (itTarget - intensity) * 0.16
+      intensity += (itTarget - intensity) * (reduce ? 1 : 0.16)
       settling = true
       needsFill = true
     } else intensity = itTarget
@@ -201,17 +193,7 @@ function startCartesianLoop({
       lastPaintSig = paintSig
       needsFill = true
     }
-    if (
-      !(
-        moving ||
-        settling ||
-        winkDue ||
-        marker != null ||
-        progChanged ||
-        sigChanged
-      )
-    )
-      return
+    // A final paint also clears the crosshair when the pointer leaves.
     if (progChanged) {
       lastProg = prog
       needsFill = true
@@ -280,14 +262,18 @@ function startCartesianLoop({
         c.fillRect(sx, sy + 1, 1, 1)
       }
     }
+    if (bloomCtx && (!s.bloomOnHover || s.isMouseInChart || s.hovered)) {
+      bloomCtx.clearRect(0, 0, cols, rows)
+      bloomCtx.drawImage(canvas, 0, 0)
+    }
+    return prog < 1 || moving || settling
   }
 
-  raf = requestAnimationFrame(draw)
-  return () => cancelAnimationFrame(raf)
+  return bindCanvasFrames(canvas, wake, draw)
 }
 
 /**
- * Continuous dither canvas for area and line charts. Each series is reduced to a
+ * On-demand dither canvas for area and line charts. Each series is reduced to a
  * `[top, floor]` band per backing column: areas fill from their value line down
  * to their floor; lines fill only a thin glow band hugging the line. The shared
  * {@link paintColumn} renders the ordered-dither scatter, capped by the bright
@@ -297,6 +283,8 @@ export function CartesianCanvas() {
   const ctx = useChart()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const bloomRef = useRef<HTMLCanvasElement>(null)
+  const wake = useRef<(() => void) | null>(null)
+  const hasBloom = ctx.bloom !== "off"
 
   const { width, height } = ctx.plot
   const { cols, rows } = backingSize(width, height)
@@ -355,6 +343,7 @@ export function CartesianCanvas() {
     stateRef.current = ctx
     targetsRef.current = targets
     starsRef.current = stars
+    wake.current?.()
   })
 
   useEffect(() => {
@@ -368,8 +357,9 @@ export function CartesianCanvas() {
       state: stateRef,
       targets: targetsRef,
       stars: starsRef,
+      wake,
     })
-  }, [cols, rows])
+  }, [cols, rows, hasBloom])
 
   const bloomActive = ctx.bloomOnHover
     ? ctx.isMouseInChart || ctx.hovered
@@ -389,15 +379,17 @@ export function CartesianCanvas() {
         className="pointer-events-none absolute"
         style={{ ...pos, imageRendering: "pixelated" }}
       />
-      <canvas
-        ref={bloomRef}
-        className="pointer-events-none absolute"
-        style={{
-          ...pos,
-          transition: "opacity 220ms ease",
-          ...(bloom ?? { opacity: 0 }),
-        }}
-      />
+      {hasBloom && (
+        <canvas
+          ref={bloomRef}
+          className="pointer-events-none absolute"
+          style={{
+            ...pos,
+            transition: "opacity 220ms ease",
+            ...(bloom ?? { opacity: 0 }),
+          }}
+        />
+      )}
     </>
   )
 }

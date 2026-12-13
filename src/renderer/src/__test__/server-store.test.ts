@@ -63,3 +63,25 @@ test('a pending refresh does not resurrect a deleted server', async () => {
   await pending
   expect(store.getState().servers).toEqual([])
 })
+
+test('caps the chart history and clears samples on stop, refresh and deletion', async () => {
+  const { applyStats, applyStatus, removeServer, refresh } = store.getState()
+  for (let i = 1; i <= 1000; i++) applyStats({ ...stats, processMemoryMB: i })
+  const history = store.getState().history.lobby
+  expect(history).toHaveLength(36)
+  expect(history[0]).toEqual({ players: 1, tps: 20, memory: 965 })
+  expect(history.at(-1)?.memory).toBe(1000)
+  applyStatus({ serverId: lobby.id, status: 'Stopping' })
+  expect(store.getState().history.lobby).toBeUndefined()
+  applyStatus({ serverId: lobby.id, status: 'Online' })
+  applyStats({ ...stats, playersKnown: false })
+  expect(store.getState().history.lobby).toEqual([{ players: null, memory: 400, tps: 20 }])
+  vi.stubGlobal('context', { getServers: async () => [{ ...lobby, status: 'Offline' }] })
+  await refresh()
+  expect(store.getState().history.lobby).toBeUndefined()
+  expect(store.getState().stats.lobby).toBeUndefined()
+  applyStatus({ serverId: lobby.id, status: 'Online' })
+  applyStats(stats)
+  removeServer(lobby.id)
+  expect(store.getState().history).toEqual({})
+})

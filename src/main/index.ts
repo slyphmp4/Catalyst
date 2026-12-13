@@ -13,6 +13,7 @@ import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
 import { updateFabricLoader } from "./lib/server-manager";
+import { consoleLog } from "./lib/console-log";
 import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
@@ -68,6 +69,7 @@ import {
   getBackupStatus,
   isBackupInProgress,
   getAnalyticsData,
+  getAnalyticsSnapshot,
   getSystemInfo,
   getAppPreferences,
   updateAppPreferences,
@@ -182,7 +184,6 @@ function createWindow(): void {
     frame: false,
     show: false,
     autoHideMenuBar: true,
-    alwaysOnTop: true,
     backgroundColor: '#000000',
     vibrancy: "under-window",
     icon,
@@ -197,7 +198,8 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.on("ready-to-show", () => {
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.maximize();
     mainWindow.show();
   });
 
@@ -254,6 +256,11 @@ function createWindow(): void {
   const rendererFile = join(__dirname, "../renderer/index.html");
   const expectedUrl = devUrl || pathToFileURL(rendererFile).href;
   trustedRenderers.set(mainWindow.webContents, expectedUrl);
+  const windowId = mainWindow.webContents.id;
+  const releaseConsole = () => consoleLog.release(windowId);
+  mainWindow.webContents.on("did-navigate", releaseConsole);
+  mainWindow.webContents.on("render-process-gone", releaseConsole);
+  mainWindow.webContents.once("destroyed", releaseConsole);
 
   // The renderer uses hash routing. Remote documents must never inherit its preload bridge.
   const guardNavigation = (event: Electron.Event, url: string) => {
@@ -292,13 +299,11 @@ app.whenReady().then(() => {
   // Clean up interval on app quit
   app.on("will-quit", () => clearInterval(autoBackupInterval));
 
-  // Clean up stale "Online" statuses from previous session
+  // Reconcile stale statuses in parallel with loading the renderer.
   const mainWin = BrowserWindow.getAllWindows()[0];
-  if (mainWin) {
-    mainWin.webContents.once("did-finish-load", () => {
-      refreshServerStatuses(mainWin);
-    });
-  }
+  const initialStatuses = mainWin && refreshServerStatuses(mainWin).catch(error => {
+    console.error("Could not reconcile server statuses at startup", error);
+  });
 
   app.on("activate", function () {
     // On macOS it's common to re-create a window in the app when the
@@ -427,7 +432,9 @@ app.whenReady().then(() => {
     } else if (mainWindow) {
       await refreshServerStatuses(mainWindow);
     }
-    return deleteServer(serverId);
+    const result = await deleteServer(serverId);
+    if (result.success) consoleLog.clear(serverId);
+    return result;
   });
 
   handleTrusted("getServer", async (_event, id: string) => {
@@ -464,8 +471,9 @@ app.whenReady().then(() => {
       }
       return restartServer(id, mainWindow);
     }
-    sendCommand(id, command);
-    return { success: true };
+    return sendCommand(id, command)
+      ? { success: true }
+      : { success: false, error: "Command not sent. Check that the server is running." };
   });
 
   handleTrusted("getVelocityProperties", async (_event, id:string) => {
@@ -594,6 +602,18 @@ app.whenReady().then(() => {
 
   handleTrusted("readServerFile", async (_event, serverId: string, relativePath: string) => {
     return readServerFile(serverId, relativePath);
+  });
+
+  handleTrusted("readConsole", (event, id: string, reader: number, after?: number) => {
+    if (typeof id !== "string" || !id || !Number.isSafeInteger(reader) ||
+        (after !== undefined && (!Number.isSafeInteger(after) || after < 0))) {
+      throw new Error("Invalid console request");
+    }
+    return consoleLog.read(event.sender.id, id, reader, after);
+  });
+
+  handleTrusted("releaseConsole", (event, reader: number) => {
+    if (Number.isSafeInteger(reader)) consoleLog.release(event.sender.id, reader);
   });
 
   handleTrusted("getServerLogs", async (_event, serverId: string) => {
@@ -774,7 +794,7 @@ app.whenReady().then(() => {
     });
   });
 
-  handleTrusted("startNgrok", async (_event, serverId: string, port: number) => {
+  handleTrusted("startNgrok", async (_event, serverId: string, port?: number) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];
     if (!mainWindow) return { success: false, error: "No window available" };
     return startServerTunnel(serverId, mainWindow, port);
@@ -820,7 +840,10 @@ app.whenReady().then(() => {
     return removeNgrokAuthtoken();
   });
 
-  // Analytics IPC handler
+  handleTrusted("getAnalyticsSnapshot", (_event, serverId: string, knownRevision?: string) =>
+    getAnalyticsSnapshot(serverId, knownRevision)
+  );
+
   handleTrusted("getAnalyticsData", async (_event, serverId: string) => {
     return getAnalyticsData(serverId);
   });
@@ -830,16 +853,8 @@ app.whenReady().then(() => {
     return getSystemInfo();
   });
 
-  // Signal app readiness to renderer for splash screen dismissal.
-  // Actually wait for initial data to be loaded so the splash screen
-  // hides only when the dashboard has something to show.
   handleTrusted("app:ready", async () => {
-    try {
-      // Pre-load server list so the dashboard renders with data
-      await getServers();
-    } catch {
-      // Non-fatal — the dashboard will show an empty state
-    }
+    await initialStatuses;
     return { ready: true };
   });
 

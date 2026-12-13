@@ -1,6 +1,8 @@
 import { decorateNetworkRecords, isNetworkMember, assertNetworkTransactionClear, assertNetworkFileEditable } from "./velocity-network";
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
+import { ANALYTICS_FILE, analyticsRevision, readAnalyticsFile } from "./analytics-file";
+import { AnalyticsSnapshots } from "./analytics-snapshots";
 import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
 import { applyFabricLauncher } from "./fabric-loader-update";
 import { assertFabricModCompatibility } from "./fabric-mod-compatibility";
@@ -11,10 +13,9 @@ import fs from "fs/promises";
 import { createWriteStream, existsSync } from "fs";
 import https from "https";
 import crypto from "crypto";
-import archiver from "archiver";
-import AdmZip from "adm-zip";
 import {
   AnalyticsData,
+  GetAnalyticsSnapshotFn,
   CreateServerParams,
   CreateServerResult,
   FileEntry,
@@ -85,33 +86,43 @@ export async function uninstallCatalystPlugin(serverPath: string): Promise<void>
   }
 }
 
-/**
- * Reads the analytics.json file written by the CatalystAnalytics plugin.
- * The file is located at <serverPath>/plugins/CatalystAnalytics/data/analytics.json
- */
+const snapshots = new AnalyticsSnapshots();
+
+async function analyticsSource(serverId: string): Promise<
+  { success: true; root: string } | { success: false; error: string }
+> {
+  const server = await getServer(serverId);
+  if (!server) return { success: false, error: "Server not found" };
+  if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
+  if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
+
+  const root = server.serverPath;
+  if (!existsSync(resolveSafeServerPath(root, ANALYTICS_FILE))) {
+    const jar = resolveSafeServerPath(root, "plugins/CatalystAnalytics.jar");
+    return { success: false, error: existsSync(jar) ? "no-data" : "plugin-missing" };
+  }
+  return { success: true, root };
+}
+
+export const getAnalyticsSnapshot: GetAnalyticsSnapshotFn = async (serverId, knownRevision) => {
+  try {
+    const source = await analyticsSource(serverId);
+    if (!source.success) return source;
+    return await snapshots.get(source.root, knownRevision);
+  } catch {
+    return { success: false, error: "read-error" };
+  }
+};
+
 export async function getAnalyticsData(
   serverId: string
 ): Promise<{ success: boolean; data?: AnalyticsData; error?: string }> {
   try {
-    const server = await getServer(serverId);
-    if (!server) {
-      return { success: false, error: "Server not found" };
-    }
-
-    if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
-    if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
-    const analyticsPath = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics/data/analytics.json");
-    if (!existsSync(analyticsPath)) {
-      const jar = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics.jar");
-      return { success: false, error: !existsSync(jar) ? "plugin-missing" : "no-data" };
-    }
-    const info = await assertRegularServerFile(analyticsPath);
-    if (info.size > 64 * 1024 * 1024) throw new Error("Analytics data exceeds size limit");
-    const content = await fs.readFile(analyticsPath, "utf-8");
-    const data = JSON.parse(content) as AnalyticsData;
-    return { success: true, data };
-  } catch (err) {
-    console.error("Failed to read analytics data:", err);
+    const source = await analyticsSource(serverId);
+    if (!source.success) return source;
+    const revision = await analyticsRevision(source.root);
+    return { success: true, data: await readAnalyticsFile(source.root, revision) };
+  } catch {
     return { success: false, error: "Failed to read analytics data" };
   }
 }
@@ -1497,6 +1508,7 @@ export async function exportServer(
   }
 
   const outputPath = result.filePath;
+  const { default: archiver } = await import("archiver");
 
   return new Promise((resolve) => {
     const output = createWriteStream(outputPath);
@@ -1550,7 +1562,7 @@ export async function importServer(
 ): Promise<{ success: boolean; error?: string; server?: ServerRecord }> {
   let serverPath: string | null = null;
   try {
-    // Read the zip file
+    const { default: AdmZip } = await import("adm-zip");
     const zip = new AdmZip(zipPath);
     const zipEntries = zip.getEntries();
     if (zipEntries.length > MAX_IMPORT_ENTRIES) {

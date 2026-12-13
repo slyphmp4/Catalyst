@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { motion } from "motion/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,9 +20,9 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { SaveNotice, type SaveMessage } from "@/components/ui/save-notice"
 import { Spinner } from "@/components/ui/spinner"
-import { Bot, CheckCircle2, ExternalLink, KeyRound, Trash2, Palette, Globe, Info, ShieldAlert } from "lucide-react"
+import { Bot, ExternalLink, KeyRound, Trash2, Palette, Globe, Info, ShieldAlert } from "lucide-react"
 import type { AiAssistantProvider, PublicAiAssistantSettings } from "@shared/types"
 import { getStoredTheme, setStoredTheme, type ThemeMode } from "@/utils/theme"
 type SettingsCategory = "application" | "connectivity" | "assistant" | "about"
@@ -53,8 +53,8 @@ function SettingsSection({
                     <Icon className="h-4 w-4" />
                 </div>
                 <div>
-                    <h2 className="text-[14.5px] font-semibold leading-none text-foreground">{title}</h2>
-                    <p className="mt-1 text-[12.5px] text-muted-foreground">{description}</p>
+                    <h2 className="text-[14.5px] font-semibold leading-5 text-foreground">{title}</h2>
+                    <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{description}</p>
                 </div>
             </div>
             <div className="px-5 py-5">{children}</div>
@@ -63,12 +63,8 @@ function SettingsSection({
 }
 
 export function SettingsPage() {
-    const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-    useEffect(() => {
-        return () => {
-            if (successTimerRef.current) clearTimeout(successTimerRef.current)
-        }
-    }, [])
+    const [notice, setNotice] = useState<SaveMessage | null>(null)
+    const dismissNotice = useCallback(() => setNotice(null), [])
 
     const [theme, setTheme] = useState<ThemeMode>("dark")
     const [ngrokEnabled, setNgrokEnabledState] = useState(true)
@@ -80,7 +76,7 @@ export function SettingsPage() {
     const [aiBaseUrl, setAiBaseUrl] = useState("https://api.openai.com/v1")
     const [aiApiKey, setAiApiKey] = useState("")
     const [aiSaving, setAiSaving] = useState(false)
-    const [aiSuccess, setAiSuccess] = useState(false)
+    const [aiError, setAiError] = useState<string | null>(null)
     const [censoredToken, setCensoredToken] = useState<string | null>(null)
     const [hasToken, setHasToken] = useState(false)
     const [loading, setLoading] = useState(true)
@@ -90,7 +86,6 @@ export function SettingsPage() {
     const [newToken, setNewToken] = useState("")
     const [tokenValidating, setTokenValidating] = useState(false)
     const [tokenError, setTokenError] = useState<string | null>(null)
-    const [tokenSuccess, setTokenSuccess] = useState(false)
     const [activeCategory, setActiveCategory] = useState<SettingsCategory>("application")
 
     useEffect(() => {
@@ -161,6 +156,8 @@ export function SettingsPage() {
 
     const handleSaveAiAssistant = async () => {
         setAiSaving(true)
+        setAiError(null)
+        dismissNotice()
         try {
             const updated = await window.context.updateAiAssistantSettings({
                 enabled: aiEnabled,
@@ -171,9 +168,13 @@ export function SettingsPage() {
                 ...(aiApiKey.trim() ? { apiKey: aiApiKey.trim() } : {}),
             })
             syncAiSettings(updated)
-            setAiSuccess(true)
-            if (successTimerRef.current) clearTimeout(successTimerRef.current)
-            successTimerRef.current = setTimeout(() => setAiSuccess(false), 3000)
+            setNotice({
+                title: "Assistant settings saved",
+                description: "New requests will use these settings.",
+                dismissLabel: "Dismiss assistant settings message",
+            })
+        } catch {
+            setAiError("Could not save assistant settings. Check the provider and try again.")
         } finally {
             setAiSaving(false)
         }
@@ -193,29 +194,33 @@ export function SettingsPage() {
 
         setTokenValidating(true)
         setTokenError(null)
+        dismissNotice()
+        try {
+            const token = newToken.trim()
+            const validation = await window.context.validateNgrokAuthtoken(token)
+            if (!validation.valid) {
+                setTokenError(validation.error || "Invalid authtoken")
+                return
+            }
+            const result = await window.context.configureNgrokAuthtoken(token)
+            if (!result.success) {
+                setTokenError(result.error || "Failed to save authtoken")
+                return
+            }
 
-        const validationResult = await window.context.validateNgrokAuthtoken(newToken.trim())
-        if (!validationResult.valid) {
-            setTokenError(validationResult.error || "Invalid authtoken")
+            setShowTokenDialog(false)
+            setNewToken("")
+            setNotice({
+                title: "Authtoken saved",
+                description: "New ngrok tunnels will use this token.",
+                dismissLabel: "Dismiss authtoken message",
+            })
+            await loadSettings()
+        } catch {
+            setTokenError("Could not verify or save the authtoken. Check your connection and try again.")
+        } finally {
             setTokenValidating(false)
-            return
         }
-
-        const configureResult = await window.context.configureNgrokAuthtoken(newToken.trim())
-        if (!configureResult.success) {
-            setTokenError(configureResult.error || "Failed to save authtoken")
-            setTokenValidating(false)
-            return
-        }
-
-        setTokenValidating(false)
-        setShowTokenDialog(false)
-        setNewToken("")
-        setTokenSuccess(true)
-        if (successTimerRef.current) clearTimeout(successTimerRef.current)
-        successTimerRef.current = setTimeout(() => setTokenSuccess(false), 3000)
-
-        await loadSettings()
     }
 
     const handleRemoveToken = async () => {
@@ -241,14 +246,7 @@ export function SettingsPage() {
                 </p>
             </header>
 
-            {tokenSuccess && (
-                <Alert className="border-primary/30 bg-primary/10">
-                    <CheckCircle2 className="h-4 w-4 text-primary" />
-                    <AlertDescription className="text-foreground">
-                        Ngrok authtoken has been updated successfully.
-                    </AlertDescription>
-                </Alert>
-            )}
+            {notice && <SaveNotice message={notice} onDismiss={dismissNotice} />}
 
             {loading ? (
                 <div className="flex items-center justify-center py-16">
@@ -293,7 +291,7 @@ export function SettingsPage() {
                                 </p>
                             </div>
                             <Select value={theme} onValueChange={handleThemeChange}>
-                                <SelectTrigger className="w-40">
+                                <SelectTrigger aria-label="Theme" className="w-40">
                                     <SelectValue placeholder="Select theme" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -319,13 +317,14 @@ export function SettingsPage() {
                                         Allow tunnels for your servers
                                     </p>
                                 </div>
-                                <Switch checked={ngrokEnabled} onCheckedChange={handleToggleNgrok} />
+                                <Switch aria-label="Enable ngrok" checked={ngrokEnabled} onCheckedChange={handleToggleNgrok} />
                             </div>
 
                             <div className="space-y-2">
                                 <p className="text-sm font-medium">Authtoken</p>
                                 <div className="flex gap-2">
                                     <Input
+                                        aria-label="Current authtoken"
                                         value={censoredToken || "No token configured"}
                                         disabled
                                         className="font-data flex-1 text-[12.5px]"
@@ -372,14 +371,7 @@ export function SettingsPage() {
                         description="Optional chat help for pages, settings and server issues"
                     >
                         <div className="flex flex-col gap-5">
-                            {aiSuccess && (
-                                <Alert className="border-primary/30 bg-primary/10">
-                                    <CheckCircle2 className="h-4 w-4 text-primary" />
-                                    <AlertDescription className="text-foreground">
-                                        AI assistant settings have been saved.
-                                    </AlertDescription>
-                                </Alert>
-                            )}
+                            {aiError && <p role="alert" className="text-sm leading-[1.5] text-destructive">{aiError}</p>}
 
                             <div className="flex items-center justify-between gap-6">
                                 <div>
@@ -388,14 +380,14 @@ export function SettingsPage() {
                                         Show the global assistant and allow provider-backed chat
                                     </p>
                                 </div>
-                                <Switch checked={aiEnabled} onCheckedChange={handleToggleAiEnabled} />
+                                <Switch aria-label="Enable AI assistant" checked={aiEnabled} onCheckedChange={handleToggleAiEnabled} />
                             </div>
 
                             <div className="grid gap-3">
                                 <div className="grid gap-1.5">
-                                    <label className="text-[12.5px] font-medium text-foreground">Provider</label>
+                                    <label htmlFor="settings-provider" className="text-[13px] font-medium leading-5 text-foreground">Provider</label>
                                     <Select value={aiProvider} onValueChange={handleAiProviderChange}>
-                                        <SelectTrigger>
+                                        <SelectTrigger id="settings-provider">
                                             <SelectValue placeholder="Choose provider" />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -409,21 +401,21 @@ export function SettingsPage() {
                                 </div>
 
                                 <div className="grid gap-1.5">
-                                    <label className="text-[12.5px] font-medium text-foreground">Model</label>
-                                    <Input value={aiModel} onChange={(event) => setAiModel(event.target.value)} />
+                                    <label htmlFor="settings-model" className="text-[13px] font-medium leading-5 text-foreground">Model</label>
+                                    <Input id="settings-model" value={aiModel} onChange={(event) => setAiModel(event.target.value)} />
                                 </div>
 
                                 <div className="grid gap-1.5">
-                                    <label className="text-[12.5px] font-medium text-foreground">Base URL</label>
-                                    <Input value={aiBaseUrl} onChange={(event) => setAiBaseUrl(event.target.value)} />
+                                    <label htmlFor="settings-url" className="text-[13px] font-medium leading-5 text-foreground">Base URL</label>
+                                    <Input id="settings-url" value={aiBaseUrl} onChange={(event) => setAiBaseUrl(event.target.value)} />
                                 </div>
 
                                 <div className="grid gap-1.5">
-                                    <label className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+                                    <label htmlFor="settings-key" className="flex items-center gap-2 text-[13px] font-medium leading-5 text-foreground">
                                         <KeyRound className="h-3.5 w-3.5" />
                                         API key
                                     </label>
-                                    <Input
+                                    <Input id="settings-key"
                                         type="password"
                                         value={aiApiKey}
                                         placeholder={aiSettings?.hasApiKey ? aiSettings.censoredApiKey || "Saved key" : "Paste provider key"}
@@ -437,7 +429,7 @@ export function SettingsPage() {
 
                             <div className="flex justify-end">
                                 <Button onClick={handleSaveAiAssistant} disabled={aiSaving}>
-                                    {aiSaving ? <Spinner className="mr-2 h-4 w-4" /> : null}
+                                    {aiSaving ? <Spinner className="h-4 w-4" /> : null}
                                     Save AI Settings
                                 </Button>
                             </div>
@@ -458,7 +450,7 @@ export function SettingsPage() {
                                     Show a confirmation before servers and tunnels are stopped on exit
                                 </p>
                             </div>
-                            <Switch checked={askBeforeClose} onCheckedChange={handleToggleCloseWarning} />
+                            <Switch aria-label="Ask before closing" checked={askBeforeClose} onCheckedChange={handleToggleCloseWarning} />
                         </div>
                     </SettingsSection>
                     )}
@@ -488,7 +480,14 @@ export function SettingsPage() {
             )}
 
             {/* Change Token Dialog */}
-            <AlertDialog open={showTokenDialog} onOpenChange={setShowTokenDialog}>
+            <AlertDialog open={showTokenDialog} onOpenChange={open => {
+                if (tokenValidating) return
+                setShowTokenDialog(open)
+                if (!open) {
+                    setNewToken("")
+                    setTokenError(null)
+                }
+            }}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>Change ngrok authtoken</AlertDialogTitle>
@@ -496,8 +495,12 @@ export function SettingsPage() {
                             Enter your new ngrok authtoken. It will be validated before being saved.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <div className="py-2">
+                    <div className="grid gap-2">
                         <Input
+                            aria-label="New ngrok authtoken"
+                            aria-invalid={!!tokenError}
+                            aria-describedby={tokenError ? "token-error" : undefined}
+                            disabled={tokenValidating}
                             type="password"
                             placeholder="Enter your ngrok authtoken"
                             value={newToken}
@@ -507,12 +510,12 @@ export function SettingsPage() {
                             }}
                         />
                         {tokenError && (
-                            <p className="mt-2 text-sm text-destructive">{tokenError}</p>
+                            <p id="token-error" role="alert" className="text-sm leading-[1.5] text-destructive [overflow-wrap:anywhere]">{tokenError}</p>
                         )}
                     </div>
                     <AlertDialogFooter>
-                        <AlertDialogCancel>Cancel</AlertDialogCancel>
-                        <AlertDialogAction onClick={handleValidateAndSaveToken} disabled={tokenValidating}>
+                        <AlertDialogCancel disabled={tokenValidating}>Cancel</AlertDialogCancel>
+                        <Button type="button" onClick={handleValidateAndSaveToken} disabled={tokenValidating}>
                             {tokenValidating ? (
                                 <span className="flex items-center gap-2">
                                     <Spinner className="h-4 w-4" />
@@ -521,7 +524,7 @@ export function SettingsPage() {
                             ) : (
                                 "Save token"
                             )}
-                        </AlertDialogAction>
+                        </Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

@@ -31,7 +31,8 @@ vi.mock("../../../main/lib/ngrok-manager", () => ({
   startNgrokTunnel: mocks.openTunnel, isNgrokEnabled: async () => false, isAuthtokenConfigured: async () => false,
 }));
 import { hasNgrokTunnel, startTrackedTunnel } from "../../../main/lib/ngrok-tunnels";
-import { startServer,stopServer,isRunning,startServerTunnel } from "../../../main/lib/server-runner";
+import { consoleLog } from "../../../main/lib/console-log";
+import { startServer,stopServer,isRunning,startServerTunnel,sendCommand,getServerLogs } from "../../../main/lib/server-runner";
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -50,6 +51,7 @@ const window = { isDestroyed: () => false, webContents: { send: mocks.send } } a
 let child: FakeChild;
 beforeEach(() => {
   vi.useFakeTimers();
+  consoleLog.clear("test");
   vi.clearAllMocks();
   child = new FakeChild();
   mocks.spawn.mockReturnValue(child);
@@ -64,7 +66,8 @@ test("does not poll while Fabric is starting; recognizes readiness on stderr and
   child.stdout.write('[Server thread/INFO]: Done (1.234s) initializing a mod\n');
   await vi.advanceTimersByTimeAsync(120_000);
   expect(child.commands).toEqual([]);
-  expect(mocks.send).toHaveBeenCalledWith("consoleOutput","test",expect.objectContaining({text:expect.stringContaining("Startup has not completed")}));
+  expect(getServerLogs("test")).toContainEqual(expect.objectContaining({text:expect.stringContaining("Startup has not completed")}));
+  expect(mocks.send.mock.calls.some(([channel]) => channel === "consoleOutput")).toBe(false);
   child.stderr.write('[Server thread/INFO]: Done (12.345s)! For help, type "help"\n');
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.updateStatus).toHaveBeenCalledWith("test","Online","0/20");
@@ -166,4 +169,22 @@ test("closes a pending ngrok process when its JVM exits unexpectedly",async()=>{
   await vi.advanceTimersByTimeAsync(200);
   expect(hasNgrokTunnel("test")).toBe(false);
   expect((await starting).success).toBe(false);
+});
+
+test("flushes final stdout/stderr fragments before exit and reports command delivery failures", async () => {
+  expect(sendCommand("test", "list")).toBe(false);
+  await startServer("test", window);
+  expect(sendCommand("test", "list")).toBe(true);
+  expect(child.commands).toEqual(["list"]);
+  child.stdout.write("output");
+  child.stderr.write("final error");
+  child.stdin.destroy();
+  expect(sendCommand("test", "list")).toBe(false);
+  child.close(1);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(getServerLogs("test").slice(-3)).toMatchObject([
+    { type: "stdout", text: "output" },
+    { type: "stderr", text: "final error" },
+    { type: "system", text: expect.stringContaining("exited with code 1") },
+  ]);
 });

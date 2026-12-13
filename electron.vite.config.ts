@@ -15,6 +15,7 @@ export default defineConfig({
         input: {
           index: resolve("src/main/index.ts"),
           "backup-worker": resolve("src/main/lib/backup-worker.ts"),
+          "analytics-worker": resolve("src/main/lib/analytics-worker.ts"),
         },
       },
     },
