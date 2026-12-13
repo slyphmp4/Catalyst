@@ -53,13 +53,30 @@ jobs:
         run: npx --no-install electron scripts/smoke-electron-trust.cjs
       - name: Smoke test compiled backup worker
         run: node scripts/smoke-backup-worker.cjs
+      - name: Download and verify pinned Bach 0.11.5 distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'bach-0.11.5-windows-x64.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'bach-cli'
+          Invoke-WebRequest -Uri 'https://github.com/usebach/bach-installer/releases/download/v0.11.5/bach-0.11.5-windows-x64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c8caa233395310f551f42c57d130bce374a8fe5309256b0595942825abf07cd5') { throw 'Bach archive checksum mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dir
+          $bach = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'bach.exe')
+          if ($bach.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $bach[0].DirectoryName 'bach-setup.exe'))) { throw 'Invalid Bach distribution' }
+          $bach[0].DirectoryName >> $env:GITHUB_PATH
       - name: Build Bach installer and update feed
         id: bach
-        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe
-        with:
-          version: '0.11.5'
-          config: bach.toml
-          release: 'false'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          bach doctor bach.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $result = bach build bach.toml --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $build = ($result -join "`n") | ConvertFrom-Json
+          if (!$build.setup) { throw 'Bach did not report an installer path' }
+          "setup=$($build.setup)" >> $env:GITHUB_OUTPUT
       - name: Verify setup and update feed
         id: verify
         shell: pwsh
