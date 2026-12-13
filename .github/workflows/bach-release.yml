@@ -18,6 +18,10 @@
 name: Release
 
 on:
+  # The first release is also allowed from an explicitly marked main commit.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/bach-release.yml']
   workflow_dispatch:
     inputs:
       bump:
@@ -60,6 +64,7 @@ concurrency:
 
 jobs:
   release:
+    if: ${{ github.repository == 'slyphmp4/catalyst' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'release: build and publish Catalyst v1.2.2')) }}
     name: Build and release
     runs-on: windows-latest
     timeout-minutes: 60
@@ -79,8 +84,8 @@ jobs:
         id: version
         shell: bash
         env:
-          BUMP: ${{ inputs.bump }}
-          EXACT: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump || 'current' }}
+          EXACT: ${{ github.event_name == 'push' && '1.2.2' || inputs.version }}
         run: |
           version=$(bach version "${EXACT:-$BUMP}" --config bach.toml)
           if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
@@ -93,21 +98,13 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
-          node-version: lts/*
+          node-version: '24'
 
-      - name: Install dependencies
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/install.log"
-          if ! npm ci 2>&1 | tee "$log"; then
-            if grep -Eq 'are in sync|Missing: .* from lock file|Invalid: lock file' "$log"; then
-              echo "::warning::package.json and its lock file were out of sync. The lock file was brought up to date from package.json (nothing is upgraded beyond what package.json allows) and is committed with this release."
-              npm install --package-lock-only --ignore-scripts
-              npm ci
-            else
-              exit 1
-            fi
-          fi
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run unit and regression tests
+        run: npm run test:unit -- --run
 
       - name: Commit the release
         shell: bash
@@ -128,7 +125,13 @@ jobs:
         shell: bash
         run: |
           npm run build --if-present
-          npx electron-builder --win --dir
+          npx --no-install electron-builder --win --x64 --dir --publish never
+
+      - name: Smoke test Electron trust boundary
+        run: npx --no-install electron scripts/smoke-electron-trust.cjs
+
+      - name: Smoke test compiled backup worker
+        run: node scripts/smoke-backup-worker.cjs
 
       - name: Push the release commit and its tag
         id: push
@@ -153,11 +156,11 @@ jobs:
           version: local
           config: bach.toml
           app-version: ${{ steps.version.outputs.version }}
-          release: ${{ !inputs.dry_run }}
+          release: ${{ github.event_name == 'push' || !inputs.dry_run }}
           tag: v${{ steps.version.outputs.version }}
           prerelease: ${{ inputs.prerelease || contains(steps.version.outputs.version, '-') }}
           draft: ${{ inputs.draft }}
-          latest: ${{ inputs.latest }}
+          latest: ${{ github.event_name == 'push' || inputs.latest }}
           notes: ${{ inputs.notes }}
           # Sign the setup file before it is published (see docs/signing.md):
           # sign-command: signtool sign /fd sha256 /f cert.pfx /p $env:CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 $env:BACH_SETUP_FILE
