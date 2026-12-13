@@ -206,7 +206,7 @@ if (!process.versions.electron) {
           button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
       })()`);
       assert.equal(aligned, true, "Server controls were clipped");
-      await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))");
+      await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'л', code: 'KeyK', ctrlKey: true }))");
       await until("document.querySelector('[role=dialog] [cmdk-input]')");
       await wait(400);
       const palette = await run(`(() => {
@@ -219,6 +219,48 @@ if (!process.versions.electron) {
       })()`);
       assert.equal(palette, true, "Command palette search and close button must align");
       await capture("commands", "[role=dialog]");
+
+      // Hit-test first. A programmatic row.click() would bypass pointer-events: none.
+      const point = await run(`(() => {
+        const row = document.querySelector('[cmdk-item][data-value="nav-settings"]');
+        const rect = row.getBoundingClientRect();
+        const x = Math.round(rect.left + rect.width / 2);
+        const y = Math.round(rect.top + rect.height / 2);
+        if (!row.contains(document.elementFromPoint(x, y)) || getComputedStyle(row).opacity !== '1') {
+          throw new Error('Enabled command appears disabled or cannot be clicked');
+        }
+        return { x, y };
+      })()`);
+      window.focus();
+      view.focus();
+      view.sendInputEvent({ type: "mouseMove", ...point });
+      view.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
+      view.sendInputEvent({ type: "mouseUp", ...point, button: "left", clickCount: 1 });
+      await until("location.hash === '#/settings' && !document.querySelector('[role=dialog]')");
+      await until("document.querySelector('main nav')?.textContent.includes('Connectivity')");
+      await run("window.dispatchEvent(new Event('catalyst:command-palette'))");
+      await until("document.querySelector('[role=dialog] [cmdk-input]')");
+      await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))");
+      await until("!document.querySelector('[role=dialog]')");
+
+      // Empty input must stay local and leave the error connected to the field.
+      await run("Array.from(document.querySelectorAll('main nav button')).find(el => el.textContent.includes('Connectivity')).click()");
+      await until("document.querySelector('main [aria-label=\"Current authtoken\"]')");
+      await run("Array.from(document.querySelectorAll('main button')).find(el => el.textContent === 'Change').click()");
+      await until("document.querySelector('[role=alertdialog] input')");
+      await run("Array.from(document.querySelectorAll('[role=alertdialog] button')).find(el => el.textContent === 'Save token').click()");
+      await until("document.querySelector('[role=alertdialog] #token-error')");
+      await wait(400);
+      const errorAligned = await run(`(() => {
+        const field = document.querySelector('[role=alertdialog] input[aria-invalid=true]');
+        const bounds = field.getBoundingClientRect();
+        const error = document.getElementById(field.getAttribute('aria-describedby')).getBoundingClientRect();
+        return Math.abs(bounds.left - error.left) < 1 && error.top - bounds.bottom >= 7 &&
+          Math.abs(bounds.right - error.right) < 1 && error.bottom < innerHeight;
+      })()`);
+      assert.equal(errorAligned, true, "Validation message must align under the input");
+      await capture("token", "[role=alertdialog]");
+      console.log("Desktop interactions passed: chart, data recovery, notices, commands, token validation");
     }
   }
 
