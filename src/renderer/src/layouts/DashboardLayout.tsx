@@ -14,7 +14,8 @@ const AiAssistantOnboarding = lazy(() => import("@/components/AiAssistantOnboard
 
 export function DashboardLayout() {
     const [isMaximized, setIsMaximized] = useState(false)
-    const [mountCommandPalette, setMountCommandPalette] = useState(false)
+    // null keeps the lazy bundle out of startup. false lets the dialog animate out.
+    const [commandOpen, setCommandOpen] = useState<boolean | null>(null)
     const [assistantOpen, setAssistantOpen] = useState(false)
     const [assistantMounted, setAssistantMounted] = useState(false)
     const [onboarding, setOnboarding] = useState<PublicAiAssistantSettings | null>(null)
@@ -47,22 +48,22 @@ export function DashboardLayout() {
     }, [])
 
     useEffect(() => {
-        if (mountCommandPalette) return
-
-        const openCommandPalette = (event?: KeyboardEvent) => {
-            if (event && (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k")) return
-            event?.preventDefault()
-            setMountCommandPalette(true)
+        const toggleCommands = (event: KeyboardEvent) => {
+            if (event.repeat || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
+            // Match the physical key on non-Latin layouts, including Russian Ctrl+Л.
+            if (event.code !== "KeyK" && event.key.toLowerCase() !== "k") return
+            event.preventDefault()
+            setCommandOpen(open => !open)
         }
-        const openCommandPaletteFromEvent = () => openCommandPalette()
+        const openCommands = () => setCommandOpen(true)
 
-        window.addEventListener("keydown", openCommandPalette)
-        window.addEventListener("catalyst:command-palette", openCommandPaletteFromEvent)
+        window.addEventListener("keydown", toggleCommands)
+        window.addEventListener("catalyst:command-palette", openCommands)
         return () => {
-            window.removeEventListener("keydown", openCommandPalette)
-            window.removeEventListener("catalyst:command-palette", openCommandPaletteFromEvent)
+            window.removeEventListener("keydown", toggleCommands)
+            window.removeEventListener("catalyst:command-palette", openCommands)
         }
-    }, [mountCommandPalette])
+    }, [])
 
     useEffect(() => {
         window.addEventListener("catalyst:ai-assistant", openAssistant)
@@ -127,9 +128,9 @@ export function DashboardLayout() {
                 </main>
             </div>
 
-            {mountCommandPalette && (
+            {commandOpen !== null && (
                 <Suspense fallback={null}>
-                    <CommandPalette initialOpen />
+                    <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
                 </Suspense>
             )}
 
