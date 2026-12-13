@@ -78,7 +78,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Bach
-        uses: usebach/bach@v0
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe # v0.11.5
+        with:
+          version: '0.11.5'
 
       - name: Raise the version everywhere
         id: version
@@ -151,15 +153,15 @@ jobs:
 
       - name: Build the installer and publish the release
         id: bach
-        uses: usebach/bach@v0
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe # v0.11.5
         with:
           version: local
           config: bach.toml
           app-version: ${{ steps.version.outputs.version }}
           release: ${{ github.event_name == 'push' || !inputs.dry_run }}
           tag: v${{ steps.version.outputs.version }}
-          prerelease: ${{ inputs.prerelease || contains(steps.version.outputs.version, '-') }}
-          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease == true || contains(steps.version.outputs.version, '-') }}
+          draft: ${{ inputs.draft == true }}
           latest: ${{ github.event_name == 'push' || inputs.latest }}
           notes: ${{ inputs.notes }}
           # Sign the setup file before it is published (see docs/signing.md):
