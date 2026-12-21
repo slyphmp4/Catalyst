@@ -79,6 +79,7 @@ try {
     // Server management
     listServerVersions: (platform: string): Promise<import("@shared/types").ServerVersionCatalog> =>
       ipcRenderer.invoke("listServerVersions", platform),
+    updateCardboard: (id: string, action: "update" | "rollback") => ipcRenderer.invoke("updateCardboard", id, action),
     listFabricLoaders: (version: string): Promise<import("@shared/types").FabricLoaderCatalog> =>
       ipcRenderer.invoke("listFabricLoaders", version),
     updateFabricLoader: (id: string, selection: string): Promise<{ success: boolean; error?: string }> =>

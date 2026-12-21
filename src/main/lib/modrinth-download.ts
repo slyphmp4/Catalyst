@@ -9,8 +9,20 @@ export async function downloadModrinthFile(
   hashes?: { sha1?: string; sha512?: string },
   expectedSize?: number
 ): Promise<void> {
+  return downloadVerifiedFile(url, filePath, { sha1: hashes?.sha1, sha512: hashes?.sha512 }, expectedSize);
+}
+
+export async function downloadCardboardRelease(url: string, filePath: string, sha256: string, expectedSize: number) {
+  if (!/^https:\/\/github\.com\/slyphmp4\/Cardboard\/releases\/download\/v?26\.[234]\.\d+\/Cardboard-26\.[234]\.\d+\.jar$/.test(url) ||
+      !/^[0-9a-f]{64}$/.test(sha256)) throw new Error("Invalid Cardboard release artifact");
+  return downloadVerifiedFile(url, filePath, { sha256 }, expectedSize);
+}
+
+async function downloadVerifiedFile(
+  url: string, filePath: string, hashes?: { sha1?: string; sha512?: string; sha256?: string }, expectedSize?: number
+) {
   const maxBytes = 512 * 1024 * 1024;
-  if (!hashes || (!hashes.sha1 && !hashes.sha512) ||
+  if (!hashes || (!hashes.sha1 && !hashes.sha512 && !hashes.sha256) ||
       (hashes.sha1 !== undefined && !/^[0-9a-f]{40}$/i.test(hashes.sha1)) ||
       (hashes.sha512 !== undefined && !/^[0-9a-f]{128}$/i.test(hashes.sha512))) {
     throw new Error("Missing or invalid Modrinth download checksum");
@@ -21,7 +33,10 @@ export async function downloadModrinthFile(
   const signal = AbortSignal.timeout(5 * 60_000);
   const validateUrl = (value: string) => {
     const target = new URL(value);
-    if (target.protocol !== "https:" || target.hostname !== "cdn.modrinth.com" ||
+    const trusted = hashes.sha256
+      ? ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(target.hostname)
+      : target.hostname === "cdn.modrinth.com";
+    if (target.protocol !== "https:" || !trusted ||
         target.username || target.password || (target.port && target.port !== "443")) {
       throw new Error("Unsafe Modrinth download URL");
     }
@@ -42,6 +57,7 @@ export async function downloadModrinthFile(
     throw new Error("Modrinth download failed: " + (res?.status ?? "no response"));
   }
   const sha1 = crypto.createHash("sha1");
+  const sha256 = hashes.sha256 ? crypto.createHash("sha256") : undefined;
   const sha512 = crypto.createHash("sha512");
   let bytes = 0;
   const hashStream = new Transform({
@@ -51,6 +67,7 @@ export async function downloadModrinthFile(
         callback(new Error("Modrinth download exceeds expected size"));
         return;
       }
+      sha256?.update(chunk);
       sha1.update(chunk);
       sha512.update(chunk);
       callback(null, chunk);
@@ -61,6 +78,7 @@ export async function downloadModrinthFile(
     handle = await fs.open(filePath, "wx");
     await pipeline(Readable.fromWeb(res.body as any), hashStream, handle.createWriteStream(), { signal });
     if (!bytes || (expectedSize !== undefined && bytes !== expectedSize) ||
+        (hashes.sha256 !== undefined && sha256?.digest("hex") !== hashes.sha256) ||
         (hashes.sha1 !== undefined && sha1.digest("hex") !== hashes.sha1.toLowerCase()) ||
         (hashes.sha512 !== undefined && sha512.digest("hex") !== hashes.sha512.toLowerCase())) {
       throw new Error("Download integrity check failed");

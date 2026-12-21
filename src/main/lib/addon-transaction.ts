@@ -2,6 +2,8 @@ import fs from "fs/promises";
 import path from "path";
 import { renameWithoutOverwrite } from "./safety";
 
+export class AddonRollbackError extends Error {}
+
 export type AddonChange = {
   previous?: string;
   target?: string;
@@ -90,7 +92,7 @@ export async function commitAddonChanges(
       catch { rollbackFailed = true; }
     }
     if (rollbackFailed) {
-      throw new Error("Add-on rollback incomplete; recovery files retained at " + recoveryDir + ": " + (error instanceof Error ? error.message : String(error)));
+      throw new AddonRollbackError("Add-on rollback incomplete; recovery files retained at " + recoveryDir + ": " + (error instanceof Error ? error.message : String(error)));
     }
     throw error;
   }

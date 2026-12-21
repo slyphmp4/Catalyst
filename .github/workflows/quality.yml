@@ -54,6 +54,11 @@ jobs:
         run: npm run typecheck
       - name: Run unit and regression tests
         run: npm run test:unit -- --run
+      - name: Verify local Cardboard servers and backup round trips
+        if: runner.os == 'Linux'
+        env:
+          CATALYST_CARDBOARD_LIVE_TEST: '1'
+        run: npm run test:unit -- --run src/renderer/src/__test__/cardboard-live.test.ts
       - name: Verify live Minecraft version catalogs
         env:
           CATALYST_CATALOG_LIVE_TEST: '1'

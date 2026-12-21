@@ -129,6 +129,7 @@ export type ServerRecord = {
   serverPath: string;
   eulaAccepted?: boolean;
   jarFile?: string;
+  cardboard?: CardboardInfo;
   fabricLoaderVersion?: string;
   fabricInstallerVersion?: string;
   javaPath?: string;
@@ -164,6 +165,14 @@ export type FileEntry = {
 export type ServerVersionCatalog = { versions: string[]; stale: boolean };
 
 // A concrete version is validated against the selected Minecraft release by the main process.
+export type CardboardInfo = {
+  source: "fork" | "official";
+  version: string;
+  api: string;
+  common?: string;
+  rollback?: string;
+};
+
 export type FabricLoaderSelection = string;
 export type FabricVersionOption = { version: string; stable: boolean };
 export type FabricLoaderCatalog = { versions: FabricVersionOption[]; stale: boolean };

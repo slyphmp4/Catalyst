@@ -12,7 +12,7 @@ import { fabricLoaderService } from "./lib/fabric-loader-service";
 import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
-import { updateFabricLoader } from "./lib/server-manager";
+import { updateFabricLoader, updateCardboard } from "./lib/server-manager";
 import { consoleLog } from "./lib/console-log";
 import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
@@ -393,6 +393,8 @@ app.whenReady().then(() => {
 
   // Server management IPC
   handleTrusted("listServerVersions", (_event, platform: string) => listServerVersions(platform));
+  handleTrusted("updateCardboard", (_event, id: string, action: "update" | "rollback") =>
+    updateCardboard(id, action, () => isRunning(id) || isBackupInProgress(id)));
   handleTrusted("listFabricLoaders", (_event, version: string) => fabricLoaderService.list(version));
   handleTrusted("updateFabricLoader", (_event, id: string, selection: string) => {
     if (typeof id !== "string" || typeof selection !== "string") return { success: false, error: "Invalid Fabric update request" };
