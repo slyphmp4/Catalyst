@@ -10,14 +10,22 @@ Catalyst is a desktop manager for Minecraft servers. It helps you create, run, c
 
 ## Highlights
 
-- Manage multiple Vanilla, Paper, Fabric, Forge, and Purpur servers
+- Manage Vanilla, Paper, Purpur, Fabric, Cardboard and Velocity servers
 - Download and select the right Java runtime for each Minecraft version
 - Use a built-in live console for server output and commands
-- Search and install plugins from Modrinth
+- Search and install server mods and plugins from Modrinth
 - Track TPS, memory, player activity, and events with CatalystAnalytics
 - Schedule backups for worlds and server files
 - Edit server settings, whitelist, and ban list from the UI
 - Share a server through the built-in ngrok integration
+
+## Cardboard — Fabric + Plugins
+
+Select **Cardboard** when creating a server. Catalyst pairs a stable Fabric Loader and Fabric API with a [fork release](https://github.com/slyphmp4/Cardboard/releases) for Minecraft 26.2, 26.3 or 26.4. For 26.1.x and earlier it checks the [official Cardboard project](https://modrinth.com/mod/cardboard/versions). Games without a matching stable release are hidden.
+
+Open **Content** to switch between **Mods** (`mods/`) and **Plugins** (`plugins/`). Stop the server to change installed files. Review the dependency plan and any conflicts before confirming. Paper, Spigot and Bukkit metadata cannot guarantee that every plugin feature works on Cardboard.
+
+Use **Settings → Cardboard** to update the protected components for the current Minecraft version. Back up the server first. **Roll back** restores the previous component set locally. It leaves worlds, configuration and user content in place. Restore a full backup if you also need to undo changes made to the world by a running server.
 
 ## Installation
 
@@ -69,7 +77,7 @@ npm run coverage
 
 ## CatalystAnalytics
 
-The desktop app ships with `resources/plugins/CatalystAnalytics.jar`. When analytics are enabled for a Paper or Purpur server, Catalyst copies the plugin into the server's `plugins/` directory and keeps it installed on future starts.
+The desktop app ships with `resources/plugins/CatalystAnalytics.jar`. When analytics are enabled for a Paper, Purpur or Cardboard server, Catalyst copies the plugin into the server's `plugins/` directory and keeps it installed on future starts.
 
 The plugin exposes a local REST API for dashboard data such as TPS, memory usage, joins, leaves, play time, chat counts, commands, kills, deaths, and approximate player location. Plugin details live in [catalyst-plugin/README.md](catalyst-plugin/README.md).
 

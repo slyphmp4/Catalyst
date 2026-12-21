@@ -445,6 +445,10 @@ async function tryLoadBackup(): Promise<ServerRecord[] | null> {
   return null;
 }
 
+// A first launch can trigger recovery while createServer is still populating a folder.
+// Treating it as an orphan would persist an extra "Unknown" record pointing at the same world.
+const pendingServerFolders = new Set<string>();
+
 /**
  * Attempts to recover server records by scanning the servers directory for orphaned folders.
  * This is a last-resort recovery mechanism.
@@ -461,6 +465,7 @@ async function recoverFromOrphanedFolders(alreadyLoadedServers: ServerRecord[]):
       if (!entry.isDirectory()) continue;
 
       const serverPath = path.join(SERVERS_DIR, entry.name);
+      if (pendingServerFolders.has(serverPath)) continue;
 
       // Check if this folder might be a server (has server.jar or similar)
       try {
@@ -772,6 +777,7 @@ export async function createServer(
     await fs.mkdir(SERVERS_DIR, { recursive: true });
     await fs.mkdir(finalDir, { recursive: false });
     createdDirectory = finalDir;
+    pendingServerFolders.add(finalDir);
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
@@ -912,6 +918,8 @@ export async function createServer(
     const errorMessage = err instanceof Error ? err.message : "Unknown error occurred";
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };
+  } finally {
+    if (createdDirectory) pendingServerFolders.delete(createdDirectory);
   }
 }
 
@@ -1390,8 +1398,8 @@ export async function deleteServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let targetPath: string;
       try {
@@ -1420,8 +1428,8 @@ export async function renameServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1469,8 +1477,8 @@ export async function copyServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1620,6 +1628,7 @@ export async function importServer(
     // Create server directory
     await fs.mkdir(serverPath, { recursive: true });
 
+    pendingServerFolders.add(serverPath);
     // Extract all files except manifest (with zip slip protection)
     const resolvedServerPath = path.resolve(serverPath);
     let totalUncompressedBytes = 0;
@@ -1671,13 +1680,15 @@ export async function importServer(
     servers.push(newServer);
     await saveServerList(servers);
 
-    return { success: true, server: newServer };
+    return { success: true, server: await describeCardboard(newServer) };
   } catch (err) {
     if (serverPath) {
       await fs.rm(serverPath, { recursive: true, force: true }).catch(() => {});
     }
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };
+  } finally {
+    if (serverPath) pendingServerFolders.delete(serverPath);
   }
 }
 

@@ -32,13 +32,13 @@ export function CardboardSettings({ server, onUpdated }: { server: ServerRecord;
         <CardHeader>
             <CardTitle>Cardboard</CardTitle>
             <CardDescription>
-                Minecraft {server.version} · {info?.source === "fork" ? "slyphmp4 / Cardboard" : "CardboardPowered"}
+                Minecraft {server.version}{info && (info.source === "fork" ? " · slyphmp4 / Cardboard" : " · CardboardPowered")}
             </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
             {!info ? <p role="alert" className="text-sm text-destructive">Component data is missing or damaged. Restore a server backup before starting.</p> : <>
                 <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                    {[["Fabric Loader", server.fabricLoaderVersion], ["Fabric API", info.api], ["Cardboard", info.version], ["iCommon", info.common || "Bundled"]]
+                    {[["Fabric Loader", server.fabricLoaderVersion], ["Fabric API", info.api], ["Cardboard", info.version], ["iCommon", info.common || "Not required"]]
                         .map(([name, version]) => <div key={name} className="space-y-1">
                             <dt className="text-xs text-muted-foreground">{name}</dt>
                             <dd className="break-all font-data text-sm">{version}</dd>

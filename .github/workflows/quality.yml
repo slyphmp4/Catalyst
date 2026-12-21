@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      test_cardboard:
+        description: Accept the Minecraft EULA for temporary loopback Cardboard tests
+        type: boolean
+        default: false
       publish_release:
         description: Publish verified Catalyst v1.2.3
         type: boolean
@@ -55,7 +59,12 @@ jobs:
       - name: Run unit and regression tests
         run: npm run test:unit -- --run
       - name: Verify local Cardboard servers and backup round trips
-        if: runner.os == 'Linux'
+        # EULA consent covers this repository's hybrid integration branch.
+        # Other runs require an explicit opt-in via workflow_dispatch.
+        if: >-
+          runner.os == 'Linux' && (inputs.test_cardboard == true ||
+          (github.repository == 'slyphmp4/Catalyst' && github.head_ref == 'feat/cardboard-hybrid' &&
+          github.event.pull_request.head.repo.full_name == github.repository))
         env:
           CATALYST_CARDBOARD_LIVE_TEST: '1'
         run: npm run test:unit -- --run src/renderer/src/__test__/cardboard-live.test.ts

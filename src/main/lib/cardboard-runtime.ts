@@ -62,7 +62,7 @@ export async function describeCardboard(server: ServerRecord): Promise<ServerRec
     const state = await readCardboardState(server.serverPath, server.version);
     const old = await readCardboardState(server.serverPath, server.version, true).catch(() => undefined);
     return { ...server, fabricLoaderVersion: state.loader, fabricInstallerVersion: state.installer,
-      cardboard: { ...state.info, rollback: old?.info.version } };
+      cardboard: { ...state.info, common: state.info.common ?? (state.systems.some(s => s.versionId === "bundled") ? "Bundled" : undefined), rollback: old?.info.version } };
   } catch {
     // Keep an incomplete record visible for file recovery and backup restoration.
     return { ...server, cardboard: undefined, fabricLoaderVersion: undefined, fabricInstallerVersion: undefined };
@@ -75,6 +75,12 @@ async function verifiedBytes(file: string, digest: string) {
   const bytes = await fs.readFile(file);
   if (sha256(bytes) !== digest) throw new Error("Changed Cardboard system file: " + path.basename(file));
   return bytes;
+}
+
+export async function verifiedHybridLoader(root: string, game: string, loader: string) {
+  const state = await readCardboardState(root, game);
+  if (state.loader !== loader) throw new Error("Fabric Loader changed during compatibility check");
+  return verifiedBytes(resolveSafeServerPath(root, files.loader), state.hashes.loader!);
 }
 
 export async function verifyCardboard(root: string, game: string, jar: string | undefined) {
@@ -172,7 +178,11 @@ export async function applyCardboard(root: string, game: string, java: string, a
     const loaderJar = await fs.readFile(path.join(stage, "loader"));
     const warnings = await assertFabricModCompatibility(root, runtime, projected, loaderJar);
     if (warnings.some(msg => msg.includes(" conflicts "))) throw new Error("Cardboard conflict: " + warnings.join(", "));
-    if (old && slots.every(key => old.hashes[key] === next.hashes[key])) return false;
+    // Fabric Meta can repackage the launcher with a fresh ZIP timestamp. A check for
+    // updates must not rotate away the last working snapshot when versions are unchanged.
+    if (old && old.loader === next.loader && old.installer === next.installer &&
+        old.info.version === next.info.version && old.info.api === next.info.api && old.info.common === next.info.common &&
+        slots.every(key => key === "launcher" || old.hashes[key] === next.hashes[key])) return false;
     const stateFile = resolveSafeServerPath(root, manifest);
     const staged = path.join(stage, "state");
     await fs.writeFile(staged, JSON.stringify(next), { flag: "wx" });

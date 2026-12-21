@@ -1,7 +1,6 @@
 import { cardboardLoaders, supportsCardboardTarget } from "@shared/cardboard-policy";
 import { assertPluginSet, isSystemProject, knownConflict, selectHybridFile, type HybridContext } from "./cardboard-content";
-import { assertCardboardEditable } from "./cardboard-runtime";
-type ContentRuntime = FabricRuntime & { hybrid?: HybridContext };
+import { assertCardboardEditable, verifiedHybridLoader } from "./cardboard-runtime";
 import path from "path";
 import fs from "fs/promises";
 import crypto from "crypto";
@@ -16,6 +15,7 @@ import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFil
 import { assertNoPendingRestore } from "./restore-guard";
 import { type AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
 
+type ContentRuntime = FabricRuntime & { hybrid?: HybridContext };
 const MODRINTH_API_BASE = "https://api.modrinth.com/v2";
 const META_DIR_NAME = ".catalyst";
 const MANIFEST_NAME = "modrinth.json";
@@ -425,8 +425,10 @@ function getSafeInstallPath(installDir: string, fileName: string): { fileName: s
   return { fileName: safeFileName, filePath };
 }
 
-function buildFacets(params: ModrinthSearchParams): string {
-  const facets: string[][] = [["project_type:" + params.projectType]];
+function buildFacets(params: ModrinthSearchParams, hybrid: boolean): string {
+  // A project like LuckPerms can publish both mod and plugin versions.
+  const key = hybrid ? "all_project_types:" : "project_type:";
+  const facets: string[][] = [[key + params.projectType]];
   if (params.projectType === "mod") facets.push(["server_side:required", "server_side:optional"]);
   if (params.gameVersion && params.loader !== "velocity") facets.push(["versions:" + params.gameVersion]);
   if (params.loader) {
@@ -485,7 +487,7 @@ export async function searchModrinthProjects(
     };
   };
 
-  const data = await trySearch(buildFacets(params));
+  const data = await trySearch(buildFacets(params, !!hybrid));
   const conflicts: string[] = [];
   if (hybrid) {
     const matches = data.hits.filter(hit => !isSystemProject(hit.project_id) &&
@@ -649,7 +651,9 @@ async function preflight(serverPath: string, type: ModrinthProjectType, runtime:
       return ["Bukkit and Paper descriptors verified. Cardboard may not implement every plugin API."];
     }
   }
-  const warnings = await assertFabricModCompatibility(serverPath, runtime, changes);
+  const loader = runtime.hybrid && runtime.includeLoaderLibraries
+    ? await verifiedHybridLoader(serverPath, runtime.minecraft, runtime.fabricloader) : undefined;
+  const warnings = await assertFabricModCompatibility(serverPath, runtime, changes, loader);
   const conflict = warnings.find(w => w.includes(" conflicts "));
   if (runtime.hybrid && conflict) throw new Error("Cardboard conflict: " + conflict);
   return warnings;

@@ -160,7 +160,7 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
     for (const p of ["mods", "mods/CATALYST-Cardboard.jar", "mods\\catalyst-fabric-api.jar", HYBRID_LAUNCHER, ".catalyst/cardboard.json"]) {
       assert.throws(() => assertCardboardEditable(p));
     }
-    const runtime = { minecraft: game, fabricloader: state.loader, java: "25", hybrid: { systems: state.systems } };
+    const runtime = { minecraft: game, fabricloader: state.loader, java: "25", includeLoaderLibraries: true, hybrid: { systems: state.systems } };
     const plugins = cardboardTarget("plugin", game);
     const mods = cardboardTarget("mod", game);
     const result = await searchModrinthProjects({query:"",...plugins}, runtime.hybrid);
@@ -212,6 +212,10 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
     await assertNoPendingRestore(root);
     await applyCardboard(root,game,"25","update");
     assert.equal((await verifyCardboard(root,game,HYBRID_LAUNCHER)).info.version,"26.4.4");
+    const updateFetch = globalThis.fetch;
+    globalThis.fetch = async raw => String(raw).endsWith("/server/jar")
+      ? binary(jar("META-INF/MANIFEST.MF", "Repackaged launcher")) : updateFetch(raw);
+    assert.equal(await applyCardboard(root,game,"25","update"), false);
     offline = true;
     await applyCardboard(root,game,"25","rollback");
     assert.deepEqual(await verifyCardboard(root,game,HYBRID_LAUNCHER), state);
@@ -228,6 +232,7 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
     assert.equal(await fs.readFile(path.join(root,"server.properties"),"utf8"),"online-mode=true");
     assert.equal((await listModrinthInstalls(root,"mod")).length,1);
     assert.equal((await listModrinthInstalls(root,"plugin")).length,1);
+    assert.equal((await removeModrinthInstall(root,"Dual","mod",runtime)).success,true);
   } finally {
     globalThis.fetch = oldFetch;
     await fs.rm(temp,{recursive:true,force:true});
