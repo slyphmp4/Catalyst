@@ -132,4 +132,4 @@ export function createCardboardCatalog(fetcher: typeof fetch = fetch, now = Date
   };
 }
 
-export const cardboardCatalog = createCardboardCatalog();
+export const cardboardCatalog = createCardboardCatalog((input, init) => fetch(input, init));

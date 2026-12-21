@@ -14,7 +14,7 @@ import { supportsServer } from "@shared/modrinth-server-policy";
 
 import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
 import { assertNoPendingRestore } from "./restore-guard";
-import { AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
+import { type AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
 
 const MODRINTH_API_BASE = "https://api.modrinth.com/v2";
 const META_DIR_NAME = ".catalyst";

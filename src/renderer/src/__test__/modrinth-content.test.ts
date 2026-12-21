@@ -59,3 +59,35 @@ test("evicts old project data instead of retaining every hover", () => {
     expect(cache.has("959")).toBe(false)
     expect(cache.get("999")).toBe(999)
 })
+
+test("Cardboard keeps both catalogs independent across tab switches and late responses", async () => {
+    let finish!: (value: ModrinthSearchResult) => void
+    const searchModrinth = vi.fn()
+        .mockReturnValueOnce(new Promise<ModrinthSearchResult>(resolve => { finish = resolve }))
+        .mockResolvedValueOnce({ hits: [
+            { projectId: "plugin", categories: ["bukkit"], serverSide: "required" },
+            { projectId: "proxy", categories: ["velocity"], serverSide: "required" },
+        ], totalHits: 2, conflicts: ["Conflict"] })
+    const listModrinthInstalls = vi.fn(async (_id: string, type: string) => [{ projectId: type }])
+    vi.stubGlobal("context", { searchModrinth, listModrinthInstalls })
+    const { result } = renderHook(() => useModrinthContent("hybrid", "Cardboard", "26.4", true))
+    act(() => {
+        result.current.setModrinthQuery("lithium")
+        result.current.setModrinthSort("updated")
+        result.current.setContentType("plugin")
+    })
+    await waitFor(() => expect(result.current.modrinthResults.map(hit => hit.projectId)).toEqual(["plugin"]))
+    expect(result.current.modrinthSort).toBe("relevance")
+    expect(result.current.modrinthQuery).toBe("")
+    expect(result.current.conflicts).toEqual(["Conflict"])
+    expect(result.current.modrinthInstalls[0].projectId).toBe("plugin")
+    expect(searchModrinth).toHaveBeenLastCalledWith(expect.objectContaining({ serverId:"hybrid", projectType:"plugin", gameVersion:"26.4" }))
+    await act(async () => finish({ hits: [], totalHits: 0 }))
+    expect(result.current.modrinthResults[0].projectId).toBe("plugin")
+    act(() => result.current.setContentType("mod"))
+    expect(result.current.modrinthQuery).toBe("lithium")
+    expect(result.current.modrinthSort).toBe("updated")
+    expect(result.current.modrinthInstalls[0].projectId).toBe("mod")
+    expect(result.current.conflicts).toEqual([])
+    expect(searchModrinth).toHaveBeenCalledTimes(2)
+})
