@@ -16,7 +16,20 @@ function prepare(profile, sampleCount) {
     ramMB: 2048, players: "0/20", status: "Offline", createdAt: timestamp,
     analyticsEnabled: true, eulaAccepted: false,
   };
-  fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify([record]));
+  const hybrid = { ...record, id: "hybrid", name: "Hybrid test", framework: "Cardboard", version: "26.4",
+    serverPath: path.join(profile, "servers", "hybrid"), analyticsEnabled: false, jarFile: "fabric-server-launch.jar" };
+  for (const dir of ["mods", "plugins", ".catalyst"]) fs.mkdirSync(path.join(hybrid.serverPath, dir), { recursive: true });
+  const fixtures = ["mod", "plugin"].map(type => {
+    fs.writeFileSync(path.join(hybrid.serverPath, type + "s", type + ".jar"), type);
+    return { projectId: "Dual", projectType: type, title: "Test " + type, versionId: type, fileName: type + ".jar", installedAt: timestamp };
+  });
+  fs.writeFileSync(path.join(hybrid.serverPath, ".catalyst/modrinth.json"), JSON.stringify(fixtures));
+  fs.writeFileSync(path.join(hybrid.serverPath, ".catalyst/cardboard.json"), JSON.stringify({
+    game: hybrid.version, loader: "0.20.1", installer: "1.1.1", info: { source: "fork", version: "26.4.3", api: "0.170.0+26.4.1" },
+    systems: [{ projectId: "P7dR8mSH", versionId: "test" }],
+    hashes: Object.fromEntries(["launcher", "loader", "cardboard", "api"].map(key => [key, "0".repeat(64)])),
+  }));
+  fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify([record, hybrid]));
   fs.writeFileSync(path.join(profile, "ai_assistant_settings.json"), JSON.stringify({ onboardingCompleted: true }));
   fs.writeFileSync(path.join(serverPath, "server.properties"), "server-port=25568\n");
   const samples = (map) => Array.from({ length: sampleCount }, (_, i) => ({
@@ -193,6 +206,31 @@ if (!process.versions.electron) {
       assert.deepEqual(layout, { font: true, fits: true });
       await run("document.querySelector('.save-notice button').click()");
       await until("!document.querySelector('.save-notice')");
+
+      // Exercise the real packaged preload, IPC, server list and catalog tabs offline.
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async url => {
+        if (String(url).startsWith("https://api.modrinth.com/v2/search?")) return Response.json({ hits: [], total_hits: 0 });
+        throw new Error("Offline desktop profile");
+      };
+      try {
+        const tab = async name => {
+          const selector = "Array.from(document.querySelectorAll('main [role=tab]')).find(el=>el.textContent===" + JSON.stringify(name) + ")";
+          await until(selector);
+          await run(selector + ".dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+        };
+        await run("location.hash = '#/servers/hybrid'; void 0");
+        await until("document.body.innerText.includes('Hybrid test')");
+        await tab("Content");
+        await until("document.body.innerText.includes('Test mod')");
+        await tab("Plugins");
+        await until("document.body.innerText.includes('Test plugin') && !document.body.innerText.includes('Test mod')");
+        await tab("Mods");
+        await until("document.body.innerText.includes('Test mod') && !document.body.innerText.includes('Test plugin')");
+        await tab("Settings");
+        await until("document.body.innerText.includes('Update components') && document.body.innerText.includes('0.170.0+26.4.1')");
+        console.log("Cardboard desktop interactions passed for Mods, Plugins and component settings");
+      } finally { globalThis.fetch = originalFetch; }
 
       window.unmaximize();
       window.setContentSize(800, 500);

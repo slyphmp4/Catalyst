@@ -13,7 +13,7 @@ import { extractBackupArchive } from "../../../main/lib/backup-extract";
 import { verifyCardboard } from "../../../main/lib/cardboard-runtime";
 import { cardboardTarget } from "@shared/cardboard-policy";
 import {
-  installModrinthProject, listModrinthInstalls, listModrinthVersions, previewFabricInstall,
+  type ModrinthInstallEntry, installModrinthProject, listModrinthInstalls, listModrinthVersions, previewFabricInstall,
   removeModrinthInstall, searchModrinthProjects,
 } from "../../../main/lib/modrinth";
 
@@ -38,7 +38,7 @@ async function installMixedContent(root: string, game: string, jarFile: string |
     { slug: "lithium", type: "mod", file: /lithium-fabric/i },
     { slug: "luckperms", type: "plugin", file: /luckperms-bukkit/i },
   ] as const;
-  const installed = [];
+  const installed: ModrinthInstallEntry[] = [];
   for (const { slug, type, file } of expected) {
     const target = cardboardTarget(type, game);
     const result = await searchModrinthProjects({ ...target, query: slug, limit: 5 }, runtime.hybrid);
