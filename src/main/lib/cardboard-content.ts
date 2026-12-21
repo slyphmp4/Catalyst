@@ -18,6 +18,7 @@ export function knownConflict(version: DependencyVersion, context: HybridContext
       (!d.version_id || d.version_id === s.versionId))));
   if (match) return "Declared incompatible with " + (match.project_id === FABRIC_API ? "Fabric API" :
     match.project_id === ICOMMON ? "iCommon" : "Cardboard");
+  return undefined;
 }
 
 const platformMark = /(?:^|[-_+.])(fabric|quilt|neo[ -]?forge|forge|paper|purpur|spigot|bukkit|velocity|bungee(?:cord)?|waterfall|sponge|folia)(?=[-_+.]|$)/ig;
