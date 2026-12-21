@@ -1,3 +1,4 @@
+import { supportsCardboardTarget } from "@shared/cardboard-policy"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { supportsServer } from "@shared/modrinth-server-policy"
 import type { ModrinthInstallEntry, ModrinthSearchHit, ModrinthSearchParams } from "@shared/types"
@@ -17,8 +18,22 @@ export function cacheProject<T>(cache: Map<string, T>, key: string, value: T) {
     if (cache.size > 40) cache.delete(cache.keys().next().value!)
 }
 
+const hybridPlugins = { projectType: "plugin", loader: "cardboard", label: "Plugins" } as const
+
 export function useModrinthContent(id: string, framework: string, version: string, active: boolean) {
-    const modrinthContext = Object.hasOwn(catalogs, framework) ? catalogs[framework as keyof typeof catalogs] : null
+    const [contentType, setContentType] = useState<"mod" | "plugin">("mod")
+    const hybrid = framework === "Cardboard"
+    const plugins = hybrid && contentType === "plugin"
+    const primary = useCatalog(id, framework, version, active && !plugins, false)
+    const secondary = useCatalog(id, framework, version, active && plugins, true)
+    return { ...(plugins ? secondary : primary), contentType, setContentType }
+}
+
+function useCatalog(id: string, framework: string, version: string, active: boolean, plugins: boolean) {
+    const hybrid = framework === "Cardboard"
+    const modrinthContext = hybrid ? (plugins ? hybridPlugins : catalogs.Fabric)
+        : Object.hasOwn(catalogs, framework) ? catalogs[framework as keyof typeof catalogs] : null
+    const [conflicts, setConflicts] = useState<string[]>([])
     const [modrinthQuery, setModrinthQuery] = useState("")
     const [modrinthResults, setModrinthResults] = useState<ModrinthSearchHit[]>([])
     const [modrinthTotalHits, setModrinthTotalHits] = useState(0)
@@ -48,7 +63,7 @@ export function useModrinthContent(id: string, framework: string, version: strin
         }
     }, [id, modrinthContext])
 
-    const handleSearchModrinth = useCallback(async (page = 0) => {
+    const handleSearchModrinth = useCallback(async (page = 0, sort = modrinthSort) => {
         if (!modrinthContext) return
         const params: ModrinthSearchParams = {
             query: modrinthQuery.trim(),
@@ -57,7 +72,8 @@ export function useModrinthContent(id: string, framework: string, version: strin
             gameVersion: framework === "Velocity" ? undefined : version,
             limit: 20,
             offset: page * 20,
-            sort: modrinthSort,
+            sort,
+            ...(hybrid ? { serverId: id } : {}),
         }
         const request = { key: JSON.stringify([id, params]) }
         if (currentSearch.current?.key === request.key) return
@@ -67,8 +83,10 @@ export function useModrinthContent(id: string, framework: string, version: strin
         try {
             const result = await window.context.searchModrinth(params)
             if (currentSearch.current !== request) return
+            setConflicts(result.conflicts ?? [])
             setModrinthPage(page)
             setModrinthResults(result.hits.filter(hit =>
+                (!hybrid || (supportsServer(hit.serverSide) && supportsCardboardTarget(modrinthContext.projectType, hit.categories))) &&
                 (modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)) &&
                 (modrinthContext.loader !== "velocity" || hit.categories?.includes("velocity"))
             ))
@@ -83,7 +101,7 @@ export function useModrinthContent(id: string, framework: string, version: strin
                 currentSearch.current = null
             }
         }
-    }, [framework, id, modrinthContext, modrinthQuery, modrinthSort, version])
+    }, [framework, hybrid, id, modrinthContext, modrinthQuery, modrinthSort, version])
 
     // Empty results and failed searches are settled states. Retry only on an explicit search.
     useEffect(() => {
@@ -96,7 +114,7 @@ export function useModrinthContent(id: string, framework: string, version: strin
     }, [active, framework, id, version, modrinthContext, loadModrinthInstalls, handleSearchModrinth])
 
     return {
-        modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
+        conflicts, modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
         modrinthSort, setModrinthSort, modrinthPage, modrinthLoading, modrinthError, handleSearchModrinth,
         modrinthInstalls, modrinthInstallsLoading, installsError, loadModrinthInstalls,
     }

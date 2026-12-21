@@ -1,3 +1,5 @@
+import { CardboardSettings } from "@/components/CardboardSettings"
+import { supportsCardboardTarget } from "@shared/cardboard-policy"
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
@@ -994,8 +996,6 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     const [modrinthVersionsLoading, setModrinthVersionsLoading] = useState(false)
     const [modrinthVersionsError, setModrinthVersionsError] = useState<string | null>(null)
     const [selectedModrinthVersionId, setSelectedModrinthVersionId] = useState<string>("")
-    const fabricPreviewKey = JSON.stringify([id, server?.version, server?.fabricLoaderVersion, modrinthInstallTarget?.projectId, selectedModrinthVersionId])
-    const currentFabricPreview = fabricPreview?.key === fabricPreviewKey ? fabricPreview.plan : null
     const [showModrinthAlternates, setShowModrinthAlternates] = useState(false)
     const modrinthDetailCacheRef = useRef(new Map<string, ModrinthProjectDetails>())
     const modrinthDetailRequestsRef = useRef(new Map<string, Promise<ModrinthProjectDetails>>())
@@ -1036,10 +1036,15 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     const isStopping = currentStatus === "Stopping"
     const canStart = currentStatus === "Offline" || currentStatus === "Idle"
     const {
-        modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
+        contentType, setContentType, conflicts, modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
         modrinthSort, setModrinthSort, modrinthPage, modrinthLoading, modrinthError, handleSearchModrinth,
         modrinthInstalls, modrinthInstallsLoading, installsError, loadModrinthInstalls,
     } = useModrinthContent(id, server.framework, server.version, activeTab === "library")
+
+    const hybrid = server.framework === "Cardboard"
+    const needsPreview = hybrid || server.framework === "Fabric"
+    const fabricPreviewKey = JSON.stringify([id, contentType, server.version, server.fabricLoaderVersion, server.cardboard, modrinthInstallTarget?.projectId, selectedModrinthVersionId])
+    const currentFabricPreview = fabricPreview?.key === fabricPreviewKey ? fabricPreview.plan : null
 
     const installedProjectIds = useMemo(() => {
         return new Set(modrinthInstalls.map((entry) => entry.projectId))
@@ -1065,8 +1070,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     }, [])
 
     const getModrinthVersionsCacheKey = useCallback((projectId: string) => {
-        return `${projectId}:${modrinthContext?.loader ?? "any"}:${server?.version ?? "any"}`
-    }, [modrinthContext?.loader, server?.version])
+        return JSON.stringify([id, projectId, modrinthContext?.loader, server?.version, server?.cardboard])
+    }, [id, modrinthContext?.loader, server?.version, server?.cardboard])
 
     const getModrinthVersionOptions = useCallback((projectId: string) => {
         if (!modrinthContext || !server) return Promise.resolve([])
@@ -1080,8 +1085,10 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         const request = window.context.listModrinthVersions(
             projectId,
             modrinthContext.loader,
-            server.framework === "Velocity" ? undefined : server.version
+            server.framework === "Velocity" ? undefined : server.version,
+            hybrid ? { serverId: id, projectType: modrinthContext.projectType } : undefined
         ).then((versions) => {
+            if (hybrid) versions = versions.filter(v => v.gameVersions.includes(server.version) && supportsCardboardTarget(modrinthContext.projectType, v.loaders))
             cacheProject(modrinthVersionsCacheRef.current, key, versions)
             modrinthVersionRequestsRef.current.delete(key)
             return versions
@@ -1091,7 +1098,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         })
         modrinthVersionRequestsRef.current.set(key, request)
         return request
-    }, [getModrinthVersionsCacheKey, modrinthContext, server])
+    }, [getModrinthVersionsCacheKey, modrinthContext, server, hybrid, id])
 
     const handlePrefetchModrinthDetails = useCallback((projectId: string) => {
         if (!projectId || modrinthDetailCacheRef.current.has(projectId) || modrinthDetailRequestsRef.current.has(projectId)) return
@@ -1645,7 +1652,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         })
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: false }))
         if (!result.success) {
-            if (server.framework === "Fabric") setFabricPreviewError(result.error || "Failed to install")
+            if (needsPreview) setFabricPreviewError(result.error || "Failed to install")
             else setError(result.error || "Failed to install")
             return
         }
@@ -1703,14 +1710,14 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const handleConfirmModrinthInstall = async () => {
         if (!modrinthInstallTarget || !selectedModrinthVersionId || !id || !server || !modrinthContext) return
-        if (server.framework === "Fabric") {
+        if (needsPreview) {
             if (server.status !== "Offline" || fabricPreviewBusy) return
             if (!currentFabricPreview) {
                 setFabricPreviewBusy(true)
                 setFabricPreviewError("")
                 try {
                     const plan = await window.context.previewFabricInstall(id, {
-                        projectId: modrinthInstallTarget.projectId, projectType: "mod", loader: "fabric",
+                        projectId: modrinthInstallTarget.projectId, projectType: modrinthContext.projectType, loader: modrinthContext.loader,
                         gameVersion: server.version, versionId: selectedModrinthVersionId,
                     })
                     setFabricPreview({ key: fabricPreviewKey, plan })
@@ -1729,7 +1736,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const handleUpdateModrinth = async (entry: ModrinthInstallEntry) => {
         if (!id || !modrinthContext || !server) return
-        if (server.framework === "Fabric") {
+        if (needsPreview) {
             await handleOpenModrinthInstall(entry)
             return
         }
@@ -1753,7 +1760,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     const handleRemoveModrinth = async (entry: ModrinthInstallEntry) => {
         if (!id) return
         setModrinthRemoving((prev) => ({ ...prev, [entry.projectId]: true }))
-        const result = await window.context.removeModrinthInstall(id, entry.projectId)
+        const result = await window.context.removeModrinthInstall(id, entry.projectId, entry.projectType)
         setModrinthRemoving((prev) => ({ ...prev, [entry.projectId]: false }))
         if (!result.success) {
             setError(result.error || "Failed to remove")
@@ -1970,7 +1977,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     )
     const installVersionWarning = server && modrinthVersions.length > 0
         ? server.framework === "Velocity" ? "Only Velocity builds are listed. Check the plugin author’s supported proxy versions." : !hasMinecraftVersionBuild
-            ? `No build lists Minecraft ${server.version}. You can still install another build, but it may not work on this server.`
+            ? `No compatible build lists Minecraft ${server.version}.`
             : !recommendedModrinthVersion
                 ? `No stable build lists Minecraft ${server.version}. Choose one of the non-stable builds below if you still want to continue.`
                 : selectedModrinthVersion && selectedModrinthVersion.id !== recommendedModrinthVersion.id
@@ -2415,6 +2422,25 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
                 {/* Library Tab */}
                 <TabsContent value="library" className="mt-0 px-8 pt-6">
+                    {hybrid && <div className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <Tabs value={contentType} onValueChange={value => {
+                            versionsRequest.current++
+                            detailsRequest.current++
+                            setModrinthInstallOpen(false)
+                            setModrinthDetailOpen(false)
+                            setFabricPreview(null)
+                            setContentType(value === "plugin" ? "plugin" : "mod")
+                        }}>
+                            <TabsList aria-label="Content type">
+                                <TabsTrigger value="mod">Mods</TabsTrigger>
+                                <TabsTrigger value="plugin">Plugins</TabsTrigger>
+                            </TabsList>
+                        </Tabs>
+                        <span className="text-xs text-muted-foreground">
+                            {contentType === "mod" ? "Fabric · /mods" : "Paper, Spigot & Bukkit · /plugins"}
+                        </span>
+                        {server.status !== "Offline" && <span className="text-xs text-muted-foreground">Stop the server to make changes.</span>}
+                    </div>}
                     {!modrinthContext ? (
                         <Card>
                             <CardHeader>
@@ -2433,6 +2459,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         <CardTitle>Browse</CardTitle>
                                         <CardDescription>
                                             {modrinthContext.label} for Minecraft {server?.version}
+                                            {hybrid && contentType === "plugin" && " · Some Paper and Spigot features may be unavailable on Cardboard."}
                                         </CardDescription>
                                     </div>
                                     <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -2451,6 +2478,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         />
                                         <Select value={modrinthSort} onValueChange={(value) => {
                                             setModrinthSort(value as typeof modrinthSort)
+                                            if (hybrid) void handleSearchModrinth(0, value as typeof modrinthSort)
                                         }}>
                                             <SelectTrigger className="h-9 w-[140px]">
                                                 <SelectValue />
@@ -2474,6 +2502,10 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     </div>
                                 </CardHeader>
                                 <CardContent className="flex flex-col gap-3 pt-4">
+                                    {hybrid && conflicts.length > 0 && <Alert>
+                                        <AlertTitle>Known conflicts</AlertTitle>
+                                        <AlertDescription>{conflicts.map(message => <div key={message}>{message}</div>)}</AlertDescription>
+                                    </Alert>}
                                     {modrinthError && (
                                         <Alert variant="destructive">
                                             <AlertTitle>Error</AlertTitle>
@@ -2499,8 +2531,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                 <Search className="h-4 w-4" />
                                             </div>
                                             <div>
-                                                <p className="text-sm text-foreground">Search Modrinth</p>
-                                                <p className="mt-1 text-[12.5px]">Find a plugin or mod by name.</p>
+                                                <p className="text-sm text-foreground">{hybrid ? "No compatible builds on this page" : "Search Modrinth"}</p>
+                                                <p className="mt-1 text-[12.5px]">{hybrid ? "Try another search or page. Compatibility filters stay on." : "Find a plugin or mod by name."}</p>
                                             </div>
                                         </div>
                                     ) : (
@@ -2810,7 +2842,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                                 e.stopPropagation()
                                                                 handleUpdateModrinth(entry)
                                                             }}
-                                                            disabled={modrinthUpdating[entry.projectId]}
+                                                            aria-label={"Update " + entry.title}
+                                                            disabled={modrinthUpdating[entry.projectId] || (hybrid && server.status !== "Offline")}
                                                         >
                                                             {modrinthUpdating[entry.projectId] ? (
                                                                 <Spinner className="h-4 w-4" />
@@ -2825,7 +2858,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                                 e.stopPropagation()
                                                                 handleRemoveModrinth(entry)
                                                             }}
-                                                            disabled={modrinthRemoving[entry.projectId]}
+                                                            aria-label={"Remove " + entry.title}
+                                                            disabled={modrinthRemoving[entry.projectId] || (hybrid && server.status !== "Offline")}
                                                         >
                                                             {modrinthRemoving[entry.projectId] ? (
                                                                 <Spinner className="h-4 w-4" />
@@ -3076,6 +3110,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                 {/* Settings Tab */}
                 <TabsContent value="settings" className="mt-0 px-8 pt-6 space-y-8 pb-10 max-h-[75vh] overflow-y-auto pr-2">
                     
+                    {hybrid && <CardboardSettings key={server.id} server={server} onUpdated={refreshServers} />}
                     {server.framework === "Fabric" && (
                         <FabricLoaderSettings key={server.id} server={server} onUpdated={refreshServers} />
                     )}
@@ -3813,8 +3848,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                         )}
                     </div>
 
-                    {server.framework === "Fabric" && <div className="mt-3 space-y-2">
-                        {server.status !== "Offline" && <p className="text-sm text-muted-foreground">Stop the server to install or change mods.</p>}
+                    {needsPreview && <div className="mt-3 space-y-2">
+                        {server.status !== "Offline" && <p className="text-sm text-muted-foreground">Stop the server to change installed content.</p>}
                         {fabricPreviewError && <Alert variant="destructive"><AlertDescription>{fabricPreviewError}</AlertDescription></Alert>}
                         {currentFabricPreview && <div className="rounded-lg border border-border p-3 space-y-2">
                             <div className="flex items-center justify-between gap-2">
@@ -3832,7 +3867,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 </div>
                             )}
                             {currentFabricPreview.warnings.map((warning, index) => <p key={index} className="text-xs text-yellow-400 break-words">{warning}</p>)}
-                            <p className="text-xs text-muted-foreground">Downloaded JARs and the resulting mod set passed preflight. Compatibility is checked again before installation.</p>
+                            <p className="text-xs text-muted-foreground">JARs and declared dependencies checked. Catalyst checks them again before installing.</p>
                         </div>}
                     </div>}
                     <div className="mt-6 flex justify-end gap-2">
@@ -3846,7 +3881,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 !modrinthInstallTarget ||
                                 !!modrinthVersionsError ||
                                 modrinthVersionsLoading || fabricPreviewBusy ||
-                                (server.framework === "Fabric" && server.status !== "Offline") ||
+                                (needsPreview && server.status !== "Offline") ||
                                 !!(modrinthInstallTarget && modrinthInstalling[modrinthInstallTarget.projectId])
                             }
                         >
@@ -3855,7 +3890,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             ) : (
                                 <Download className="h-4 w-4" />
                             )}
-                            {server.framework === "Fabric" ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
+                            {needsPreview ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>
                     </div>
                 </DialogContent>
