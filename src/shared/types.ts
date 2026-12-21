@@ -241,6 +241,7 @@ export type ServerProperty = {
 export type ModrinthProjectType = "plugin" | "mod";
 
 export type ModrinthSearchParams = {
+  serverId?: string;
   query: string;
   projectType: ModrinthProjectType;
   loader?: string;
@@ -266,6 +267,7 @@ export type ModrinthSearchHit = {
 };
 
 export type ModrinthSearchResult = {
+  conflicts?: string[];
   hits: ModrinthSearchHit[];
   totalHits: number;
 };
@@ -397,11 +399,11 @@ export type RenameServerFileFn = (serverId: string, relativePath: string, newNam
 export type CopyServerFileFn = (serverId: string, relativePath: string, newName: string) => Promise<{ success: boolean; error?: string }>;
 export type GetServerLogsFn = (serverId: string) => Promise<ConsoleLine[]>;
 export type SearchModrinthFn = (params: ModrinthSearchParams) => Promise<ModrinthSearchResult>;
-export type ListModrinthVersionsFn = (projectId: string, loader?: string, gameVersion?: string) => Promise<ModrinthVersionOption[]>;
+export type ListModrinthVersionsFn = (projectId: string, loader?: string, gameVersion?: string, scope?: { serverId: string; projectType: ModrinthProjectType }) => Promise<ModrinthVersionOption[]>;
 export type ListModrinthInstallsFn = (serverId: string, projectType: ModrinthProjectType) => Promise<ModrinthInstallEntry[]>;
 export type InstallModrinthProjectFn = (serverId: string, request: ModrinthInstallRequest) => Promise<ModrinthInstallResult>;
 export type UpdateModrinthInstallFn = (serverId: string, request: ModrinthInstallRequest) => Promise<ModrinthUpdateResult>;
-export type RemoveModrinthInstallFn = (serverId: string, projectId: string) => Promise<{ success: boolean; error?: string }>;
+export type RemoveModrinthInstallFn = (serverId: string, projectId: string, projectType?: ModrinthProjectType) => Promise<{ success: boolean; error?: string }>;
 export type GetModrinthProjectFn = (projectId: string) => Promise<ModrinthProjectDetails>;
 export type OpenExternalFn = (url: string) => Promise<void>;
 

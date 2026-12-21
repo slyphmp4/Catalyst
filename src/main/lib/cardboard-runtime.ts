@@ -132,6 +132,9 @@ async function stageRelease(stage: string, game: string) {
     }
   }
 
+  // A fork or embedded library satisfies unpinned references, never an exact Modrinth version.
+  if (source === "fork") systems.push({ projectId: CARDBOARD, versionId: "fork" });
+  if (bundled) systems.push({ projectId: ICOMMON, versionId: "bundled" });
   const loaders = await fabricLoaderService.list(game);
   const loader = loaders.versions.find(v => v.stable && mods.every(mod => permits(mod, "fabricloader", v.version)));
   if (loaders.stale || !loader) throw new Error("No verified stable Fabric Loader for this Cardboard release");
@@ -164,7 +167,7 @@ export async function applyCardboard(root: string, game: string, java: string, a
       target: active(next,key) ? resolveSafeServerPath(root, files[key]) : undefined,
       staged: active(next,key) ? path.join(stage, key) : undefined,
     })).filter(item => item.previous || item.target);
-    const projected = changes.filter(c => path.basename(c.target ?? c.previous!).startsWith("catalyst-"));
+    const projected = changes.filter(c => path.dirname(c.target ?? c.previous!) === resolveSafeServerPath(root, "mods"));
     const runtime = { minecraft: game, fabricloader: next.loader, java, includeLoaderLibraries: true };
     const loaderJar = await fs.readFile(path.join(stage, "loader"));
     const warnings = await assertFabricModCompatibility(root, runtime, projected, loaderJar);
