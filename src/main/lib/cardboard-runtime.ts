@@ -5,7 +5,8 @@ import type { CardboardInfo, ServerRecord } from "@shared/types";
 import { assertRegularServerFile, resolveSafeServerPath } from "./safety";
 import { assertNoPendingRestore, clearPendingRestore, markRestorePending } from "./restore-guard";
 import { AddonRollbackError, commitAddonChanges, ensureAddonDirectory, type AddonChange } from "./addon-transaction";
-import { cardboardCatalog, cardboardSource, modBuilds, CARDBOARD, FABRIC_API, ICOMMON, type Artifact } from "./cardboard-catalog";
+import { readManifest } from "./modrinth-manifest";
+import { cardboardCatalog, cardboardSource, componentConflict, modBuilds, CARDBOARD, FABRIC_API, ICOMMON, type Artifact } from "./cardboard-catalog";
 import { downloadCardboardRelease, downloadModrinthFile } from "./modrinth-download";
 import { fabricLoaderService } from "./fabric-loader-service";
 import { fetchFabricLauncher } from "./fabric-loader-update";
@@ -97,7 +98,9 @@ function permits(mod: FabricModMetadata, id: string, version: string) {
     (!mod.breaks[id] || !matchesFabricVersion(version, mod.breaks[id]));
 }
 
-async function stageRelease(stage: string, game: string) {
+type CheckInstalled = (project: string, version?: string) => string | undefined;
+
+async function stageRelease(stage: string, game: string, conflict: CheckInstalled) {
   const build = (await cardboardCatalog()).get(game);
   const source = cardboardSource(game);
   if (!source || !build) throw new Error("No compatible stable Cardboard build for Minecraft " + game);
@@ -117,30 +120,40 @@ async function stageRelease(stage: string, game: string) {
 
   const mods = await download("cardboard", build.card, "cardboard");
   const card = mods[0];
-  const required = build.card.required ?? [];
-  const api = build.apis.find(item => permits(card, "fabric-api", item.version) &&
-    required.every(d => d.project_id !== FABRIC_API || !d.version_id || d.version_id === item.versionId));
-  if (!api) throw new Error("No stable Fabric API satisfies this Cardboard release");
+  const release = build.card;
+  const required = release.requires ?? [];
+  function compatible(items: Artifact[], project: string, id: string) {
+    let blocked: string | undefined;
+    for (const item of items) {
+      if (!permits(card, id, item.version)) continue;
+      if (componentConflict(release, project, item.versionId)) continue;
+      blocked = conflict(project, item.versionId);
+      if (!blocked) return item;
+    }
+    throw new Error(blocked ?? "No stable " + id + " satisfies this Cardboard release");
+  }
+  const api = compatible(build.apis, FABRIC_API, "fabric-api");
   mods.push(...await download("api", api, "fabric-api"));
   const info: CardboardInfo = { source, version: build.card.version, api: api.version };
   const bundled = mods.some(mod => mod.id === "icommon" || mod.provides.includes("icommon"));
-  if (!bundled && (card.depends.icommon || required.some(d => d.project_id === ICOMMON))) {
-    const common = (await modBuilds(ICOMMON)).get(game)?.find(item => permits(card, "icommon", item.version) &&
-      required.every(d => d.project_id !== ICOMMON || !d.version_id || d.version_id === item.versionId));
-    if (!common) throw new Error("No stable iCommon build satisfies this Cardboard release");
+  if (!bundled && (card.depends.icommon || required.some(d => d.projectId === ICOMMON))) {
+    const common = compatible((await modBuilds(ICOMMON)).get(game) ?? [], ICOMMON, "icommon");
     mods.push(...await download("common", common, "icommon"));
     info.common = common.version;
   }
-  for (const dep of required) {
-    if (dep.project_id === ICOMMON && bundled) continue;
-    if (!systems.some(s => s.projectId === dep.project_id && (!dep.version_id || dep.version_id === s.versionId))) {
-      throw new Error("Unresolved Cardboard dependency: " + (dep.project_id ?? dep.version_id));
-    }
-  }
-
   // A fork or embedded library satisfies unpinned references, never an exact Modrinth version.
   if (source === "fork") systems.push({ projectId: CARDBOARD, versionId: "fork" });
   if (bundled) systems.push({ projectId: ICOMMON, versionId: "bundled" });
+  for (const dep of required) {
+    if ((!dep.projectId && !dep.versionId) ||
+        !systems.some(s => (!dep.projectId || s.projectId === dep.projectId) && (!dep.versionId || dep.versionId === s.versionId))) {
+      throw new Error("Unresolved Cardboard dependency: " + (dep.projectId ?? dep.versionId));
+    }
+  }
+  for (const system of systems) {
+    const problem = componentConflict(release, system.projectId, system.versionId);
+    if (problem) throw new Error("Cardboard · " + problem);
+  }
   const loaders = await fabricLoaderService.list(game);
   const loader = loaders.versions.find(v => v.stable && mods.every(mod => permits(mod, "fabricloader", v.version)));
   if (loaders.stale || !loader) throw new Error("No verified stable Fabric Loader for this Cardboard release");
@@ -161,7 +174,20 @@ export async function applyCardboard(root: string, game: string, java: string, a
   const stage = await fs.mkdtemp(resolveSafeServerPath(root, ".catalyst/addon-transaction-"));
   let marker: string | undefined;
   try {
-    const next = action === "rollback" ? await readCardboardState(root, game, true) : await stageRelease(stage, game);
+    const installed = old ? await readManifest(root) : [];
+    const conflict: CheckInstalled = (project, version) => {
+      const current = old?.systems.find(s => s.projectId === project)?.versionId;
+      for (const entry of installed) {
+        const problem = componentConflict(entry, project, version, current);
+        if (problem) return (entry.title || entry.projectId) + " · " + problem;
+      }
+      return undefined;
+    };
+    const next = action === "rollback" ? await readCardboardState(root, game, true) : await stageRelease(stage, game, conflict);
+    for (const project of [CARDBOARD, FABRIC_API, ICOMMON]) {
+      const problem = conflict(project, next.systems.find(s => s.projectId === project)?.versionId);
+      if (problem) throw new Error(problem);
+    }
     if (action === "rollback") {
       for (const key of slots) if (active(next,key)) {
         const bytes = await verifiedBytes(resolveSafeServerPath(root, saved(files[key])), next.hashes[key]!);
@@ -182,6 +208,8 @@ export async function applyCardboard(root: string, game: string, java: string, a
     // updates must not rotate away the last working snapshot when versions are unchanged.
     if (old && old.loader === next.loader && old.installer === next.installer &&
         old.info.version === next.info.version && old.info.api === next.info.api && old.info.common === next.info.common &&
+        old.systems.length === next.systems.length &&
+        next.systems.every(s => old.systems.some(o => o.projectId === s.projectId && o.versionId === s.versionId)) &&
         slots.every(key => key === "launcher" || old.hashes[key] === next.hashes[key])) return false;
     const stateFile = resolveSafeServerPath(root, manifest);
     const staged = path.join(stage, "state");

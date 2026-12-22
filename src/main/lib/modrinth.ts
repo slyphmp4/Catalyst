@@ -6,7 +6,7 @@ import fs from "fs/promises";
 import crypto from "crypto";
 import { assertVelocityPluginJar } from "./velocity-plugin";
 import { downloadModrinthFile } from "./modrinth-download";
-import { planFabricDependencies, type DependencyReference } from "./modrinth-dependency-resolver";
+import { constraintsOf, planFabricDependencies, type DependencyReference } from "./modrinth-dependency-resolver";
 import { assertFabricModCompatibility, type FabricRuntime } from "./fabric-mod-compatibility";
 import type { FabricInstallPreview, FabricInstallPlanEntry } from "@shared/types";
 import { supportsServer } from "@shared/modrinth-server-policy";
@@ -14,11 +14,11 @@ import { supportsServer } from "@shared/modrinth-server-policy";
 import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
 import { assertNoPendingRestore } from "./restore-guard";
 import { type AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
+import { META_DIR_NAME, readManifest, writeManifest, type ModrinthInstallEntry } from "./modrinth-manifest";
+export type { ModrinthInstallEntry } from "./modrinth-manifest";
 
 type ContentRuntime = FabricRuntime & { hybrid?: HybridContext };
 const MODRINTH_API_BASE = "https://api.modrinth.com/v2";
-const META_DIR_NAME = ".catalyst";
-const MANIFEST_NAME = "modrinth.json";
 const MODRINTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const activeMutations = new Set<string>();
 
@@ -96,20 +96,6 @@ export type ModrinthVersionOption = {
   gameVersions: string[];
   fileName: string;
   fileSize?: number;
-};
-
-export type ModrinthInstallEntry = {
-  requires?: { projectId?: string | null; versionId?: string | null }[];
-  projectId: string;
-  versionId: string;
-  fileName: string;
-  title: string;
-  slug?: string;
-  iconUrl?: string;
-  projectType: ModrinthProjectType;
-  loader?: string;
-  gameVersion?: string;
-  installedAt: string;
 };
 
 export type ModrinthInstallResult = {
@@ -361,57 +347,6 @@ export async function listModrinthVersions(
       fileSize: file?.size,
     };
   });
-}
-
-function getManifestPath(serverPath: string): string {
-  return resolveSafeServerPath(serverPath, path.join(META_DIR_NAME, MANIFEST_NAME));
-}
-
-async function readManifest(serverPath: string): Promise<ModrinthInstallEntry[]> {
-  const manifestPath = getManifestPath(serverPath);
-  try {
-    const info = await assertRegularServerFile(manifestPath);
-    if (info.size > 8 * 1024 * 1024) throw new Error("Modrinth manifest exceeds size limit");
-    const content = await fs.readFile(manifestPath, "utf-8");
-    const entries = JSON.parse(content) as ModrinthInstallEntry[];
-    if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.projectId !== "string" || !entry.projectId ||
-        typeof entry.versionId !== "string" || !entry.versionId ||
-        typeof entry.fileName !== "string" || !entry.fileName.toLowerCase().endsWith(".jar") || !["mod", "plugin"].includes(entry.projectType))) {
-      throw new Error("Invalid Modrinth manifest");
-    }
-    const ids = new Set<string>();
-    const filenames = new Set<string>();
-    for (const entry of entries) {
-      const file = sanitizeDownloadFileName(entry.fileName);
-      const key = entry.projectType + "/" + (process.platform === "win32" || process.platform === "darwin" ? file.toLowerCase() : file);
-      const identity = entry.projectType + "/" + entry.projectId;
-      if (ids.has(identity) || filenames.has(key)) throw new Error("Conflicting Modrinth manifest entries");
-      ids.add(identity);
-      filenames.add(key);
-    }
-    return entries;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-}
-
-async function writeManifest(
-  serverPath: string,
-  entries: ModrinthInstallEntry[]
-): Promise<void> {
-  const manifestPath = getManifestPath(serverPath);
-  const metaDir = path.dirname(manifestPath);
-  await ensureAddonDirectory(metaDir);
-  try { await assertRegularServerFile(manifestPath); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  const temporary = path.join(metaDir, ".manifest-" + crypto.randomUUID() + ".tmp");
-  try {
-    await fs.writeFile(temporary, JSON.stringify(entries, null, 2), { encoding: "utf-8", flag: "wx" });
-    await fs.rename(temporary, manifestPath);
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(console.warn);
-  }
 }
 
 function getInstallFolder(projectType: ModrinthProjectType): string {
@@ -703,9 +638,7 @@ async function stageFabricPlan(serverPath: string, request: ModrinthInstallReque
       slug: details?.slug, iconUrl: details?.iconUrl, versionId: node.version.id
     };
     const added = await installVersionWithDependencies(serverPath, item, { ...node.version, dependencies: [] }, entries, new Set(), transactionDir, changes, previewOnly);
-    added.requires = node.version.dependencies?.filter(d => d.dependency_type === "required").map(d => ({
-      projectId: d.project_id, versionId: d.version_id,
-    }));
+    Object.assign(added, constraintsOf(node.version.dependencies));
   }
 }
 
@@ -792,7 +725,6 @@ async function installVersionWithDependencies(
   if (!previewOnly) await ensureAddonDirectory(installDir);
 
   const existing = entries.find((e) => e.projectId === request.projectId && e.projectType === request.projectType);
-  if (existing && existing.projectType !== request.projectType) throw new Error("Add-on type mismatch");
   const fileName = sanitizeDownloadFileName(file.filename);
   if (!fileName.toLowerCase().endsWith(".jar")) throw new Error("Add-on must be a JAR file");
   const target = { fileName, filePath: resolveSafeServerPath(serverPath, path.join(getInstallFolder(request.projectType), fileName)) };

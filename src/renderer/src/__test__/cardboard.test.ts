@@ -71,6 +71,26 @@ test("official catalog intersects stable games, stable Cardboard, and Fabric API
   assert.throws(() => cardboardTarget("unknown" as "mod", game));
 });
 
+test("official builds must have a stable API that also meets their exact constraints", async () => {
+  const games = ["26.1.2", "1.21.1"];
+  const list = createCardboardCatalog(async url => {
+    const s = String(url);
+    if (s.includes("api.github.com")) return Response.json([]);
+    if (s.includes("fabricmc.net")) return Response.json(games.map(version => ({ version, stable: true })));
+    if (s.includes(FABRIC_API)) return Response.json([version(FABRIC_API, api, games)]);
+    return Response.json([
+      { ...version(CARDBOARD, card, games, ["fabric"], "TooNew"), date_published: "2026-03-03",
+        dependencies: [{ project_id: FABRIC_API, version_id: "Missing", dependency_type: "required" }] },
+      { ...version(CARDBOARD, card, games, ["fabric"], "Incompatible"), date_published: "2026-03-02",
+        dependencies: [{ project_id: FABRIC_API, version_id: FABRIC_API + "ver", dependency_type: "incompatible" }] },
+      version(CARDBOARD, card, ["26.1.2"], ["fabric"], "Compatible"),
+    ]);
+  });
+  const result = await list();
+  assert.deepEqual([...result.keys()], ["26.1.2"]);
+  assert.equal(result.get("26.1.2")?.card.versionId, "Compatible");
+});
+
 test("create, stage failure, failed commit, offline rollback, backup restore, and mixed catalog round trip", async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "catalyst-cardboard-"));
   const root = path.join(temp, "server");
@@ -99,8 +119,10 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
   const newer = version("Dual", fixtures.get("NewPlugin")!, [game], ["spigot"], "NewPlugin");
   const dependency = (project_id: string) => ({ project_id, dependency_type: "required" });
   const catalog = [
-    { ...dual, dependencies: [dependency(FABRIC_API)] },
-    { ...plugin, dependencies: [dependency("Lib")] }, { ...newer, dependencies: [dependency("Lib")] }, library,
+    version(FABRIC_API, api), version(FABRIC_API, api, [game], ["fabric"], "FutureApi"),
+    { ...dual, dependencies: [{ version_id: FABRIC_API + "ver", dependency_type: "required" }] },
+    { ...plugin, dependencies: [dependency("Lib")] }, { ...newer, dependencies: [dependency("Lib")] },
+    { ...library, dependencies: [{ project_id: FABRIC_API, version_id: "FutureApi", dependency_type: "incompatible" }] },
     version("Proxy",fixtures.get("Proxy")!, [game], ["spigot"]),
     version("TooNew",fixtures.get("TooNew")!, [game], ["paper"]),
     version("Wrong",card, ["26.3"], ["paper"]), version("Wrong",card,[game],["velocity"]),
@@ -140,7 +162,7 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
     const { cardboardCatalog } = await import("../../../main/lib/cardboard-catalog");
     const { listModrinthVersions, previewFabricInstall, installModrinthProject, listModrinthInstalls, removeModrinthInstall,
       updateModrinthInstall, searchModrinthProjects } = await import("../../../main/lib/modrinth");
-    const { assertNoPendingRestore } = await import("../../../main/lib/restore-guard");
+    const { assertNoPendingRestore, markRestorePending, clearPendingRestore } = await import("../../../main/lib/restore-guard");
     for (const gameId of ["26.2","26.3","26.1.2","1.21.1"]) {
       const fixture = path.join(temp, gameId);
       await fs.mkdir(fixture);
@@ -197,6 +219,23 @@ test("create, stage failure, failed commit, offline rollback, backup restore, an
     await fs.writeFile(path.join(root, "server.properties"), "online-mode=true");
     const builds = await cardboardCatalog();
     const current = builds.get(game)!;
+    // The JAR accepts any API. The mod pins its current version through Modrinth alone,
+    // while an installed plugin independently declares the next API incompatible.
+    const future = { ...current.apis[0], versionId: "FutureApi", version: "0.171.0" };
+    builds.set(game, { ...current, apis: [future, ...current.apis] });
+    assert.equal(await applyCardboard(root, game, "25", "update"), false);
+    builds.set(game, { ...current, apis: [future] });
+    await assert.rejects(applyCardboard(root, game, "25", "update"), /Dual.*Requires Fabric API/);
+    assert.deepEqual(await verifyCardboard(root, game, HYBRID_LAUNCHER), state);
+    assert.equal((await removeModrinthInstall(root, "Dual", "mod", runtime)).success, true);
+    await assert.rejects(applyCardboard(root, game, "25", "update"), /Lib.*incompatible with Fabric API/);
+    assert.deepEqual(await verifyCardboard(root, game, HYBRID_LAUNCHER), state);
+    const reinstall = await previewFabricInstall(root, req, runtime);
+    assert.equal((await installModrinthProject(root, { ...req, approvedPlan: reinstall.token }, runtime)).success, true);
+
+    const marker = await markRestorePending(root, temp, temp);
+    await assert.rejects(applyCardboard(root, game, "25", "update"), /Unfinished server restore/);
+    await clearPendingRestore(marker);
     builds.set(game, { ...current, card: { ...current.card, digest: "0".repeat(64) } });
     await assert.rejects(applyCardboard(root,game,"25","update"), /integrity/);
     assert.deepEqual(await verifyCardboard(root,game,HYBRID_LAUNCHER), state);

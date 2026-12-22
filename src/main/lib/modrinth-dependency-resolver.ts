@@ -3,6 +3,23 @@ export type DependencyReference = {
   version_id?: string | null;
   dependency_type: "required" | "optional" | "incompatible" | "embedded";
 };
+type Reference = { projectId?: string | null; versionId?: string | null };
+export type Constraints = { requires?: Reference[]; incompatible?: Reference[] };
+
+// Keep exact requirements and exclusions locally so offline rollback can
+// check both catalogs without relying on the availability of Modrinth.
+export function constraintsOf(dependencies: DependencyReference[] = []): Constraints {
+  const constraints: Constraints = {};
+  for (const dep of dependencies) {
+    if (dep.dependency_type !== "required" && dep.dependency_type !== "incompatible") continue;
+    const key = dep.dependency_type === "required" ? "requires" : "incompatible";
+    const refs: Reference[] = constraints[key] ?? [];
+    refs.push({ projectId: dep.project_id, versionId: dep.version_id });
+    constraints[key] = refs;
+  }
+  return constraints;
+}
+
 export type DependencyVersion = {
   id: string;
   project_id?: string;

@@ -1,8 +1,25 @@
+import { constraintsOf, type Constraints, type DependencyReference } from "./modrinth-dependency-resolver";
+
 // Pin publisher identities, never a particular build. Upstream links to Modrinth
 // from https://cardboardpowered.org/download/ (its GitHub releases are empty).
 export const CARDBOARD = "MLYQ9VGP";
 export const FABRIC_API = "P7dR8mSH";
 export const ICOMMON = "SVKv1SZo";
+const names = new Map([[CARDBOARD, "Cardboard"], [FABRIC_API, "Fabric API"], [ICOMMON, "iCommon"]]);
+
+// Modrinth may identify a dependency by version alone. For a required version,
+// the currently installed component tells us which project that version pins.
+export function componentConflict(constraints: Constraints, project: string, version?: string, current = version) {
+  const required = constraints.requires?.find(ref =>
+    (ref.projectId === project || (!ref.projectId && ref.versionId && ref.versionId === current)) &&
+    (!version || (ref.versionId && ref.versionId !== version)));
+  if (required) return "Requires " + names.get(project) + (required.versionId ? " build " + required.versionId : "");
+  if (version && constraints.incompatible?.some(ref =>
+    (ref.projectId === project || (!ref.projectId && ref.versionId === version)) &&
+    (!ref.versionId || ref.versionId === version))) return "Declared incompatible with " + names.get(project);
+  return undefined;
+}
+
 const FORK = "slyphmp4/Cardboard";
 const GITHUB = "https://github.com/" + FORK + "/releases/download/";
 const headers = { "User-Agent": "Catalyst (https://github.com/slyphmp4/catalyst)", Accept: "application/json" };
@@ -13,14 +30,13 @@ export function cardboardSource(game: string) {
   return undefined;
 }
 
-export type Artifact = {
+export type Artifact = Constraints & {
   version: string;
   url: string;
   size: number;
   digest: string;
   projectId?: string;
   versionId?: string;
-  required?: { project_id?: string; version_id?: string }[];
 };
 type Release = {
   draft: boolean; prerelease: boolean; tag_name: string;
@@ -30,7 +46,7 @@ type Version = {
   id: string; project_id: string; version_type: string; version_number: string; date_published: string;
   loaders: string[]; game_versions: string[]; status?: string;
   files: { primary?: boolean; filename: string; hashes: { sha512?: string }; url: string; size: number }[];
-  dependencies?: { project_id?: string; version_id?: string; dependency_type: string }[];
+  dependencies?: DependencyReference[];
 };
 
 const validSize = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 128 * 1024 ** 2;
@@ -64,11 +80,12 @@ export function stableMods(versions: Version[], project: string) {
     const digest = file?.hashes?.sha512;
     if (!file || !digest || !/^[0-9a-f]{128}$/i.test(digest) || !validSize(file.size) ||
         !file.url.startsWith("https://cdn.modrinth.com/data/" + project + "/versions/")) continue;
+    const constraints = constraintsOf(item.dependencies);
     for (const game of item.game_versions) {
       if (!cardboardSource(game)) continue;
       const list = byGame.get(game) ?? [];
       list.push({ version: item.version_number, projectId: project, versionId: item.id,
-        url: file.url, digest, size: file.size, required: item.dependencies?.filter(d => d.dependency_type === "required") });
+        url: file.url, digest, size: file.size, ...constraints });
       byGame.set(game, list);
     }
   }
@@ -98,6 +115,11 @@ async function fetchFork(fetcher: typeof fetch) {
   throw new Error("Too many Cardboard releases to verify");
 }
 
+// Discard impossible pairs before showing an official release in the selector.
+function supportsApi(card: Artifact, api: Artifact) {
+  return !componentConflict(card, FABRIC_API, api.versionId);
+}
+
 export type CardboardBuild = { card: Artifact; apis: Artifact[] };
 export function createCardboardCatalog(fetcher: typeof fetch = fetch, now = Date.now) {
   let pending: Promise<Map<string, CardboardBuild>> | undefined;
@@ -112,10 +134,12 @@ export function createCardboardCatalog(fetcher: typeof fetch = fetch, now = Date
     for (const {stable, version} of games) {
       if (!stable) continue;
       const source = cardboardSource(version);
-      const card = source === "fork" && fork.status === "fulfilled" ? fork.value.get(version)
-        : source === "official" && upstream.status === "fulfilled" ? upstream.value.get(version)?.[0] : undefined;
       const apis = api.get(version);
-      if (card && apis?.length) builds.set(version, { card, apis });
+      if (!apis?.length) continue;
+      const card = source === "fork" && fork.status === "fulfilled" ? fork.value.get(version)
+        : source === "official" && upstream.status === "fulfilled"
+          ? upstream.value.get(version)?.find(candidate => apis.some(a => supportsApi(candidate, a))) : undefined;
+      if (card) builds.set(version, { card, apis: apis.filter(a => supportsApi(card, a)) });
     }
     if (!builds.size) {
       if (fork.status === "rejected") throw fork.reason;

@@ -19,7 +19,7 @@ export function CardboardSettings({ server, onUpdated }: { server: ServerRecord;
             const result = await window.context.updateCardboard(server.id, action)
             if (!result.success) throw new Error(result.error || "Could not change components")
             await onUpdated()
-            setMessage(!result.changed ? "All components are up to date." :
+            setMessage(!result.changed ? "No compatible component updates available." :
                 action === "rollback" ? "Previous components restored." : "Updated. The previous components are available for rollback.")
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : "Could not change components")

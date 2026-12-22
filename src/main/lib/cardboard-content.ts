@@ -2,22 +2,22 @@ import fs from "fs/promises";
 import path from "path";
 import type { ModrinthProjectType } from "@shared/types";
 import { cardboardLoaders, supportsCardboardTarget } from "@shared/cardboard-policy";
-import { CARDBOARD, FABRIC_API, ICOMMON } from "./cardboard-catalog";
+import { CARDBOARD, FABRIC_API, ICOMMON, componentConflict } from "./cardboard-catalog";
 import { readPluginDescriptors } from "./fabric-mod-compatibility";
 import { assertRegularServerFile, resolveSafeServerPath } from "./safety";
 import type { AddonChange } from "./addon-transaction";
-import type { DependencyVersion } from "./modrinth-dependency-resolver";
+import { constraintsOf, type DependencyVersion } from "./modrinth-dependency-resolver";
 
 export const isSystemProject = (project: string) => [CARDBOARD, FABRIC_API, ICOMMON].includes(project);
 export type HybridContext = { systems: { projectId: string; versionId: string }[] };
 
 export function knownConflict(version: DependencyVersion, context: HybridContext) {
-  const match = version.dependencies?.find(d => d.dependency_type === "incompatible" && (
-    (d.project_id === CARDBOARD && !d.version_id) ||
-    context.systems.some(s => (d.project_id === s.projectId || !d.project_id && d.version_id === s.versionId) &&
-      (!d.version_id || d.version_id === s.versionId))));
-  if (match) return "Declared incompatible with " + (match.project_id === FABRIC_API ? "Fabric API" :
-    match.project_id === ICOMMON ? "iCommon" : "Cardboard");
+  const constraints = constraintsOf(version.dependencies);
+  for (const project of [CARDBOARD, FABRIC_API, ICOMMON]) {
+    const versionId = context.systems.find(s => s.projectId === project)?.versionId;
+    const conflict = componentConflict(constraints, project, versionId);
+    if (conflict) return conflict;
+  }
   return undefined;
 }
 
