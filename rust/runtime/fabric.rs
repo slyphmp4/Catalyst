@@ -449,3 +449,81 @@ pub fn check(
     }
     Ok(warnings)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn jar(metadata: Value, nested: Option<&[u8]>) -> Result<Vec<u8>> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("fabric.mod.json", SimpleFileOptions::default())?;
+        serde_json::to_writer(&mut writer, &metadata)?;
+        if let Some(inner) = nested {
+            writer.start_file("META-INF/jars/library.jar", SimpleFileOptions::default())?;
+            writer.write_all(inner)?;
+        }
+        Ok(writer.finish()?.into_inner())
+    }
+
+    #[test]
+    fn ranges_respect_prereleases_build_suffixes_and_or_groups() -> Result<()> {
+        assert!(matches(
+            "0.170.0+26.4.1",
+            &json!([">=0.169 <0.171", "0.180.x"])
+        )?);
+        assert!(matches("0.180.1", &json!("0.180.x"))?);
+        assert!(!matches("0.20.1-beta.1", &json!(">=0.20.1"))?);
+        assert!(matches("26.4.1", &json!("~26.4"))?);
+        assert!(!matches("26.5", &json!("~26.4"))?);
+        assert!(matches("26.4", &json!("26.3 || 26.4")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_nested_dependencies_and_validate_the_projected_mods_folder() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("mods");
+        fs::create_dir(&dir)?;
+        let shared = jar(
+            json!({"id":"library","version":"2.1","provides":["common"]}),
+            None,
+        )?;
+        let parent = jar(
+            json!({"id":"servermod","version":"1","jars":[{"file":"META-INF/jars/library.jar"}],
+            "depends":{"common":">=2","minecraft":"26.4","fabricloader":">=0.20.1"},"recommends":{"extra":"*"}}),
+            Some(&shared),
+        )?;
+        let name = dir.join("parent.jar");
+        fs::write(&name, &parent)?;
+        let check_changes = |loader: &str, changes: &[(PathBuf, Option<PathBuf>)]| {
+            check(root.path(), "26.4", loader, 25, None, changes)
+        };
+        let warnings = check_changes("0.20.1", &[])?;
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("extra"));
+        assert!(check_changes("0.20.0", &[]).is_err());
+        let staged = root.path().join("staged");
+        fs::write(&staged, &parent)?;
+        assert!(check_changes("0.20.1", &[(dir.join("dup.jar"), Some(staged.clone()))]).is_err());
+        check_changes("0.20.1", &[(name, Some(staged.clone()))])?;
+        fs::write(
+            &staged,
+            jar(
+                json!({"id":"clientmod","version":"1","environment":"client"}),
+                None,
+            )?,
+        )?;
+        assert!(inspect(&staged).is_err());
+        fs::write(
+            &staged,
+            jar(
+                json!({"id":"example","version":"1","jars":[{"file":"../library.jar"}]}),
+                None,
+            )?,
+        )?;
+        assert!(inspect(&staged).is_err());
+        Ok(())
+    }
+}

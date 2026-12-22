@@ -189,6 +189,16 @@ impl Desktop {
                 server.plugins =
                     Some(cx.new(|cx| Catalog::new(self.service.clone(), &plugins, w, cx)));
             }
+            Tab::Content | Tab::Plugins => {
+                let catalog = if tab == Tab::Plugins {
+                    &server.plugins
+                } else {
+                    &server.catalog
+                };
+                if let Some(catalog) = catalog {
+                    catalog.update(cx, |view, cx| view.refresh_installs(w, cx));
+                }
+            }
             Tab::Analytics if server.analytics.is_none() => {
                 server.analytics =
                     Some(cx.new(|cx| Analytics::new(self.service.clone(), &record, w, cx)))

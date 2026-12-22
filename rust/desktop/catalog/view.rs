@@ -5,6 +5,13 @@ impl Catalog {
         let p = Palette::of(cx);
         column()
             .gap_2()
+            .when(self.running, |el| {
+                el.child(
+                    typography(TypeRole::Footnote)
+                        .text_color(p.muted)
+                        .child("Stop the server to install, update or remove content."),
+                )
+            })
             .when(self.checking_installs, |el| {
                 el.child(
                     typography(TypeRole::Subhead)

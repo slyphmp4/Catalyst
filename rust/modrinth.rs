@@ -120,7 +120,18 @@ fn search(app: &App, params: &Value) -> Result<Value> {
     let data: Value = response.error_for_status()?.json()?;
     let hits: Vec<_> = array(&data["hits"])?
         .iter()
-        .filter(|hit| hit["server_side"] != "unsupported")
+        .filter(|hit| {
+            hit["server_side"] != "unsupported"
+                && !(params["framework"] == "Cardboard"
+                    && matches!(
+                        text(hit, "project_id"),
+                        Some(
+                            crate::runtime::cardboard::CARD
+                                | crate::runtime::cardboard::API
+                                | crate::runtime::cardboard::COMMON
+                        )
+                    ))
+        })
         .map(|hit| {
             mapped(
                 hit,

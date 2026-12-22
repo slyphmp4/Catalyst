@@ -38,11 +38,16 @@ struct ManifestServer {
 
 impl ManifestServer {
     fn into_record(self, id: &str, path: &Path, custom_name: &str) -> Value {
+        let fallback = match self.platform.as_str() {
+            "Velocity" => "velocity.jar",
+            "Cardboard" => crate::runtime::cardboard::LAUNCHER,
+            _ => "server.jar",
+        };
         json!({
             "id": id, "name": if custom_name.is_empty() { &self.name } else { custom_name },
             "version": self.mc_version, "framework": self.platform, "serverPath": path,
             "ramMB": self.ram_mb, "status": "Offline", "players": "0/20",
-            "createdAt": util::now(), "jarFile": self.jar_file.filter(|name| !name.is_empty()).unwrap_or_else(|| "server.jar".to_owned()),
+            "createdAt": util::now(), "jarFile": self.jar_file.filter(|name| !name.is_empty()).unwrap_or_else(|| fallback.to_owned()),
         })
     }
 }
@@ -166,7 +171,17 @@ pub(super) fn import(app: &App, archive: &Path, custom_name: &str) -> Result<Val
     let id = Uuid::new_v4().to_string();
     let destination = servers.join(&id);
     let mut record = manifest.into_record(&id, &destination, custom_name);
-    record["eulaAccepted"] = json!(files::eula_accepted(&data));
+    record["eulaAccepted"] =
+        json!(record["framework"] == "Velocity" || files::eula_accepted(&data));
+    if record["framework"] == "Velocity" {
+        record["ramMB"] = json!(1024);
+    }
+    if matches!(
+        record["framework"].as_str(),
+        Some("Paper" | "Purpur" | "Cardboard")
+    ) {
+        record["analyticsEnabled"] = json!(data.join("plugins/CatalystAnalytics.jar").is_file());
+    }
     fs::rename(&data, &destination)?;
     if let Err(error) = app.insert_server(record.clone()) {
         if let Err(cleanup) = fs::remove_dir_all(&destination) {
@@ -275,6 +290,7 @@ pub(super) fn export(app: &App, id: &str, destination: Option<&Path>) -> Result<
             .context("Invalid server path")?,
     );
     let server = files::target(server, "", true)?.canonicalize()?;
+    crate::transaction::ready(&server)?;
     let (parent, name) = if let Some(destination) = destination {
         let filename = destination
             .file_name()
@@ -376,6 +392,41 @@ mod tests {
         assert!(!output.join("logs").exists());
         assert!(!output.join("export.zip").exists());
         assert_eq!(fs::read_dir(output)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn velocity_archive_keeps_its_configuration_without_a_jar_field() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let archive = temp.path().join("proxy.zip");
+        let mut zip = ZipWriter::new(File::create(&archive)?);
+        zip.start_file(MANIFEST, options(0))?;
+        zip.write_all(br#"{"version":"1.0","server":{"name":"Gateway","platform":"Velocity","mcVersion":"3.5.1","ramMB":2048}}"#)?;
+        zip.start_file("velocity.jar", options(0))?;
+        zip.write_all(b"fixture")?;
+        zip.start_file("velocity.toml", options(0))?;
+        zip.write_all(b"bind='127.0.0.1:25577'\n")?;
+        zip.finish()?;
+        for archive in [archive, temp.path().join("exported.zip")] {
+            let result = app.call("importServer", &json!([archive, "Proxy"]))?;
+            let id = result["server"]["id"].as_str().context("missing proxy")?;
+            let record = app.server(id)?;
+            assert_eq!(record["jarFile"], "velocity.jar");
+            assert_eq!(record["ramMB"], 1024);
+            assert_eq!(record["eulaAccepted"], true);
+            assert_eq!(
+                fs::read(app.server_path(id)?.join("velocity.jar"))?,
+                b"fixture"
+            );
+            assert_eq!(crate::velocity::connection(&app.server_path(id)?)?.0, 25577);
+            if archive.ends_with("proxy.zip") {
+                app.call(
+                    "exportServer",
+                    &json!([id, temp.path().join("exported.zip")]),
+                )?;
+            }
+        }
         Ok(())
     }
 

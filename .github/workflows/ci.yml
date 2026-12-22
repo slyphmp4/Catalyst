@@ -39,24 +39,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo test --locked
       - run: cargo build --locked
-      - name: Smoke test native Windows window
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $profileDir = Join-Path $env:RUNNER_TEMP "catalyst-ui"
-          $process = Start-Process -FilePath target/debug/catalyst.exe -ArgumentList "--data-dir", $profileDir -PassThru
-          try {
-            for ($i = 0; $i -lt 60; $i++) {
-              Start-Sleep -Seconds 1
-              $process.Refresh()
-              if ($process.HasExited) { throw "Early exit" }
-              if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -eq "Catalyst" -and $process.Responding) { break }
-            }
-            if ($process.MainWindowTitle -ne "Catalyst" -or !$process.Responding) { throw "Main window did not appear" }
-            Write-Output "Catalyst window is responding"
-          } finally {
-            if (!$process.HasExited) { Stop-Process -Id $process.Id }
-          }
       - name: Smoke test GPUI on X11
         if: runner.os == 'Linux'
         run: xvfb-run -a -s '-screen 0 1280x900x24' bash .github/scripts/native-window.sh
@@ -74,11 +56,67 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked --test platforms -- --ignored --skip loopback_cardboard --nocapture
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Save Windows test executable
-        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+
+  windows-preview:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
+      - name: Smoke test native Windows window
+        shell: pwsh
+        run: |
+          $profileDir = Join-Path $env:RUNNER_TEMP "catalyst-ui"
+          $process = Start-Process -FilePath target/release/catalyst.exe -ArgumentList "--data-dir", $profileDir -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "Early exit" }
+              if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -eq "Catalyst" -and $process.Responding) { break }
+            }
+            if ($process.MainWindowTitle -ne "Catalyst" -or !$process.Responding) { throw "Main window did not appear" }
+            Write-Output "Catalyst window is responding"
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }
+
+      - name: Keep the tested native executable
+        if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Catalyst-Windows-x64-test
-          path: target/debug/catalyst.exe
+          path: target/release/catalyst.exe
           retention-days: 7
           if-no-files-found: error
+      - name: Stage the installed files
+        shell: bash
+        run: |
+          mkdir -p dist/native
+          cp target/release/catalyst.exe build/catalyst.bach-managed dist/native/
+      - name: Build a test installer and update feed
+        id: bach
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe
+        with:
+          version: '0.11.5'
+          config: bach.toml
+          args: --strict
+      - name: Validate Windows packaging without publishing
+        shell: bash
+        env:
+          SETUP: ${{ steps.bach.outputs.setup }}
+          FEED: ${{ steps.bach.outputs.feed }}
+        run: |
+          set -euo pipefail
+          setup=$(cygpath -u "$SETUP")
+          feed=$(cygpath -u "$FEED")
+          test -s "$setup"
+          test -s "$feed"
+          bach verify "$setup"
+          sha=$(sha256sum < "$setup")
+          jq -e --arg sha "${sha%% *}" --argjson size "$(stat -c %s "$setup")" '
+            .sha256 == $sha and .size == $size and
+            (.url | startswith("https://github.com/slyphmp4/Catalyst/releases/download/"))
+          ' "$feed"

@@ -240,13 +240,13 @@ impl Commands {
 impl Render for Commands {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
+        let row_height = px(42.);
+        let rows = ((w.viewport_size().height - px(205.)) / row_height)
+            .floor()
+            .clamp(2., 8.);
         let mut results = scroll("command-results")
             .flex_none()
-            .max_h(
-                (w.viewport_size().height - px(205.))
-                    .min(px(356.))
-                    .max(px(80.)),
-            )
+            .max_h(row_height * rows)
             .track_scroll(&self.scroll);
         if self.visible.is_empty() {
             results = results.child(
@@ -263,7 +263,7 @@ impl Render for Commands {
                     .id(("command", i))
                     .w_full()
                     .flex_shrink_0()
-                    .h(px(42.))
+                    .h(row_height)
                     .px_3()
                     .gap_3()
                     .rounded(px(11.))

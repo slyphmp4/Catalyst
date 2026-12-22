@@ -129,13 +129,22 @@ impl Server {
     }
     fn mutating(&self, cx: &App) -> bool {
         self.network_busy
+            || [&self.catalog, &self.plugins]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).mutating())
             || self.files.read(cx).mutating()
             || self.properties.read(cx).mutating()
             || self.admin.read(cx).mutating()
     }
     fn guards(&self, cx: &mut App) {
         let dirty = self.files.read(cx).dirty(cx) || self.properties.read(cx).dirty(cx);
-        let mutating = self.files.read(cx).mutating() || self.properties.read(cx).mutating();
+        let mutating = self.files.read(cx).mutating()
+            || self.properties.read(cx).mutating()
+            || [&self.catalog, &self.plugins]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).mutating());
         self.admin.update(cx, |admin, cx| {
             if admin.set_file_guards(dirty, mutating) {
                 cx.notify();

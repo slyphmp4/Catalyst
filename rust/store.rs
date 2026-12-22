@@ -207,6 +207,12 @@ pub fn servers(app: &App) -> Result<Vec<Value>> {
     drop(_lock);
     crate::velocity::decorate(app, &mut records)?;
     for s in &mut records {
+        if s["framework"] == "Velocity" {
+            if s["jarFile"].as_str().is_none_or(str::is_empty) {
+                s["jarFile"] = json!("velocity.jar");
+            }
+            s["eulaAccepted"] = json!(true);
+        }
         if s["framework"] == "Fabric"
             && let Some((l, i)) = s["jarFile"]
                 .as_str()

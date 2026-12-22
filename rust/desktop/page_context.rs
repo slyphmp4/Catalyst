@@ -59,7 +59,7 @@ impl Desktop {
                         "velocity.toml settings".into()
                     }
                     Tab::Files => server.files.read(cx).describe(),
-                    Tab::Properties => "server.properties settings and the whitelist".into(),
+                    Tab::Properties => "server.properties settings, whitelist and banlist".into(),
                     Tab::Analytics => "this server's player analytics".into(),
                     Tab::Settings => "this server's settings".into(),
                 };

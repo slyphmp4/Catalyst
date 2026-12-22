@@ -137,6 +137,7 @@ pub struct Catalog {
     active: Option<Project>,
     gallery: usize,
     changing: Option<(Change, String)>,
+    running: bool,
     feedback: Option<Result<String, String>>,
     selected_install: Option<String>,
 }
@@ -213,6 +214,7 @@ impl Catalog {
             active: None,
             gallery: 0,
             changing: None,
+            running: matches!(text(server, "status"), "Starting" | "Online" | "Stopping"),
             feedback: None,
             selected_install: None,
         };
@@ -259,7 +261,7 @@ impl Catalog {
         }
         let Some(server) = &self.server else { return };
         let args = json!([{
-            "query": request.query, "projectType": server.kind,
+            "query": request.query, "projectType": server.kind,"framework":server.framework,
             "loader": (request.filter != FILTERS[2]).then_some(server.loader),
             "gameVersion": (server.loader!="velocity"&&request.filter == FILTERS[0]).then_some(&server.version),
             "limit": PAGE_SIZE, "offset": request.page * PAGE_SIZE, "sort": request.sort,
@@ -287,7 +289,7 @@ impl Catalog {
         cx.notify();
     }
 
-    fn refresh_installs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_installs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.checking_installs || self.changing.is_some() {
             return;
         }
@@ -354,8 +356,18 @@ impl Catalog {
         self.installs.as_deref().unwrap_or_default()
     }
 
+    pub(super) fn set_running(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.running != active {
+            self.running = active;
+            cx.notify();
+        }
+    }
+    pub(super) fn mutating(&self) -> bool {
+        self.changing.is_some()
+    }
     fn can_change(&self) -> bool {
-        self.installs.is_some()
+        !self.running
+            && self.installs.is_some()
             && self.installed_error.is_none()
             && !self.checking_installs
             && self.changing.is_none()

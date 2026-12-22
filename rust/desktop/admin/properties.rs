@@ -182,8 +182,7 @@ enum Page {
 }
 
 impl Page {
-    // The banlist stays readable by the engine but isn't offered: in-game /ban covers it.
-    const ALL: [Self; 2] = [Self::Properties, Self::Whitelist];
+    const ALL: [Self; 3] = [Self::Properties, Self::Whitelist, Self::Banlist];
     fn title(self) -> &'static str {
         match self {
             Self::Properties => "Server Properties",
@@ -380,7 +379,7 @@ impl Render for Properties {
                 let target = cx.weak_entity();
                 segmented(
                     "properties-pages",
-                    &["Properties", "Whitelist"],
+                    &["Properties", "Whitelist","Banlist"],
                     Page::ALL
                         .iter()
                         .position(|page| *page == self.page)

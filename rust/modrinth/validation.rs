@@ -321,3 +321,64 @@ pub(super) fn check(
         changes,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_catalog_separates_jar_targets_even_when_the_primary_is_wrong() -> Result<()> {
+        let version = json!({
+            "loaders":["bukkit","velocity","fabric"],
+            "game_versions":["26.3"],
+            "files":[
+                {"filename":"example-velocity.jar","primary":true},
+                {"filename":"example-bukkit.jar"},
+                {"filename":"example-fabric.jar"},
+                {"filename":"example-bukkit-sources.jar"}
+            ]
+        });
+        let server = json!({"framework":"Cardboard"});
+        for (kind, expected) in [
+            ("mod", "example-fabric.jar"),
+            ("plugin", "example-bukkit.jar"),
+        ] {
+            let (loader, game) = target(&server, kind, "26.3")?;
+            assert!(eligible(&version, Some(loader), game));
+            assert!(!eligible(&version, Some(loader), Some("26.4")));
+            assert_eq!(
+                artifact(&version, Some(loader)).unwrap()["filename"],
+                expected
+            );
+        }
+        let proxy = json!({"framework":"Velocity"});
+        assert_eq!(target(&proxy, "plugin", "3.5.1")?, ("velocity", None));
+        assert!(target(&proxy, "mod", "3.5.1").is_err());
+        assert!(artifact(&version, Some("forge")).is_none());
+        assert!(
+            artifact(
+                &json!({"files":[{"filename":"a.jar"},{"filename":"b.jar"}]}),
+                Some("fabric")
+            )
+            .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pins_require_the_right_platform_and_system_component() -> Result<()> {
+        let mut entries = vec![
+            json!({"projectType":"mod","requires":[{"projectId":"shared","versionId":"v1"},{"projectId":cardboard::API,"versionId":"api1"}]}),
+            json!({"projectType":"plugin","projectId":"shared","versionId":"v1"}),
+        ];
+        let systems = [json!({"projectId":cardboard::API,"versionId":"api1"})];
+        assert!(constraints(&entries, &systems).is_err());
+        entries[1]["projectType"] = json!("mod");
+        constraints(&entries, &systems)?;
+        assert!(constraints(&entries, &[]).is_err());
+        entries[0]["incompatible"] = json!([{"versionId":"api1"}]);
+        assert!(constraints(&entries, &systems).is_err());
+        entries[0]["incompatible"] = json!([{"versionId":"api2"}]);
+        constraints(&entries, &systems)
+    }
+}

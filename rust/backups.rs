@@ -285,6 +285,7 @@ fn manual(app: &Arc<App>, id: &str, name: Option<&str>) -> Result<Value> {
 
 fn delete(app: &App, id: &str, filename: &str) -> Result<Value> {
     let root = app.server_path(id)?;
+    crate::transaction::ready(&root)?;
     let activities = app.backups.activities.lock().unwrap();
     ensure!(
         !matches!(
@@ -305,6 +306,7 @@ fn restore(app: &Arc<App>, id: &str, filename: &str) -> Result<Value> {
         "Stop the server before restoring a backup"
     );
     let root = app.server_path(id)?.canonicalize()?;
+    crate::transaction::ready(&root)?;
     let archive_path = archive::existing_archive(&root, filename, "Backup file not found")?;
     let staged = archive::stage_restore(&root, &archive_path)?;
     let name = format!("Before restore {}", Utc::now().format("%Y-%m-%d %H:%M"));

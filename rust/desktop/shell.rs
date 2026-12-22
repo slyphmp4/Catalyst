@@ -284,10 +284,15 @@ impl Desktop {
                         Button::new("commands")
                             .ghost()
                             .rounded_full()
-                            .compact()
-                            .h(px(38.))
-                            .px_3()
-                            .icon(gpui_kit::component::IconName::Search)
+                            .size(px(38.))
+                            .p_0()
+                            .icon(
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::component::IconName::Search,
+                                )
+                                .size_4()
+                                .text_color(p.muted),
+                            )
                             .accessibility_label("Command palette")
                             .tooltip("Commands (Ctrl+K)")
                             .on_click(cx.listener(|this, _, w, cx| this.open_commands(w, cx))),

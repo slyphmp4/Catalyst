@@ -23,7 +23,7 @@ pub fn ready(root: &Path) -> Result<()> {
     );
     let path = marker(root)?;
     ensure!(
-        !path.try_exists()?,
+        matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
         "Unfinished operation. Inspect recovery data at {}",
         path.display()
     );
@@ -150,6 +150,48 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_journal_blocks_start_export_and_mutation_but_keeps_recovery_data() -> Result<()> {
+        use serde_json::json;
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let root = temp.path().join("servers/Gateway");
+        fs::create_dir_all(&root)?;
+        app.insert_server(json!({"id":"proxy","framework":"Velocity","name":"Gateway","serverPath":root,"version":"3.5.1","ramMB":1024,"status":"Offline"}))?;
+        fs::write(root.join("velocity.toml"), "bind='127.0.0.1:25577'")?;
+        let key = hex::encode(Sha256::digest(b"gateway"));
+        let journal = root.with_file_name(format!(".catalyst-restore-pending-{key}.json"));
+        fs::write(&journal, b"recovery")?;
+        assert_eq!(app.server("proxy")?["jarFile"], "velocity.jar");
+        for command in [
+            "startServer",
+            "createBackup",
+            "deleteBackup",
+            "restoreBackup",
+        ] {
+            let result = app.call(command, &json!(["proxy", "snapshot.zip"]))?;
+            assert_eq!(result["success"], false);
+            assert!(
+                result["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unfinished operation"),
+                "{command} {result}"
+            );
+        }
+        assert!(
+            app.call(
+                "exportServer",
+                &json!(["proxy", temp.path().join("proxy.zip")])
+            )
+            .is_err()
+        );
+        assert!(app.call("deleteServer", &json!(["proxy"])).is_err());
+        assert_eq!(fs::read(journal)?, b"recovery");
+        assert!(app.server("proxy").is_ok() && root.is_dir());
+        Ok(())
+    }
+
     #[test]
     fn rollback_after_partial_publish() -> Result<()> {
         let d = tempfile::tempdir()?;

@@ -101,6 +101,11 @@ impl Desktop {
                 server
                     .admin
                     .update(cx, |view, cx| view.set_server(&record, cx));
+                for catalog in [&server.catalog, &server.plugins].into_iter().flatten() {
+                    let active =
+                        matches!(text(&record, "status"), "Starting" | "Online" | "Stopping");
+                    catalog.update(cx, |v, cx| v.set_running(active, cx));
+                }
                 if let Some(analytics) = &server.analytics {
                     analytics.update(cx, |view, cx| view.set_server(&record, cx));
                 }

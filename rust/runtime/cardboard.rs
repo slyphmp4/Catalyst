@@ -573,3 +573,47 @@ fn publish(app: &App, root: &Path, game: &str, action: &str) -> Result<Value> {
     })?;
     Ok(json!({"success":true,"updated":true,"warnings":warnings}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_listed_games_use_the_fork() {
+        for game in ["26.2", "26.3", "26.4"] {
+            assert_eq!(source(game), Some("fork"));
+        }
+        for game in ["26.1", "26.1.2", "1.21.11"] {
+            assert_eq!(source(game), Some("official"));
+        }
+        for game in ["26.4.1", "26.5", "26.4-SNAPSHOT", "unknown"] {
+            assert_eq!(source(game), None);
+        }
+    }
+
+    #[test]
+    fn updates_and_rollback_respect_both_kinds_of_installed_pins() {
+        let current = json!("current");
+        let next = json!("next");
+        for reference in [
+            json!({"projectId":API,"versionId":"current"}),
+            json!({"versionId":"current"}),
+        ] {
+            let entries = [json!({"requires":[reference]})];
+            assert!(!compatible(&entries, API, &next, &current));
+            assert!(compatible(&entries, API, &current, &current));
+            assert!(compatible(&entries, CARD, &json!("fork"), &Value::Null));
+        }
+        let conflict = [json!({"incompatible":[{"projectId":COMMON}]})];
+        assert!(!compatible(
+            &conflict,
+            COMMON,
+            &json!("bundled"),
+            &Value::Null
+        ));
+        assert!(compatible(&conflict, COMMON, &Value::Null, &Value::Null));
+        let dep = json!({"dependencies":[{"dependency_type":"required","project_id":API,"version_id":"current"}]});
+        assert!(allowed(&dep, API, &current));
+        assert!(!allowed(&dep, API, &next));
+    }
+}

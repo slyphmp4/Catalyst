@@ -46,15 +46,27 @@ fn load(app: &App) -> Result<Registry> {
         });
     }
     let data: Registry = serde_json::from_slice(&transaction::bytes(&file, 2 * 1024 * 1024)?)?;
-    ensure!(data.version == 1, "Unknown network registry");
+    ensure!(
+        data.version == 1 && data.networks.len() <= 1000,
+        "Invalid network registry"
+    );
+    let valid_id = |s: &str| {
+        (1..=128).contains(&s.len())
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    };
     let mut ids = HashSet::new();
     let mut ports = HashSet::new();
     for net in &data.networks {
-        ensure!(ids.insert(&net.proxy_id), "Duplicate proxy");
+        ensure!(
+            valid_id(&net.proxy_id) && ids.insert(&net.proxy_id) && net.backends.len() <= 1000,
+            "Invalid or duplicate proxy"
+        );
         let mut names = HashSet::new();
         for b in &net.backends {
             ensure!(
-                ids.insert(&b.id)
+                valid_id(&b.id)
+                    && ids.insert(&b.id)
                     && ports.insert(b.port)
                     && b.port >= 1024
                     && !b.alias.is_empty()
@@ -292,6 +304,7 @@ pub fn validate_start(app: &App, id: &str) -> Result<()> {
             continue;
         }
         let proxy = app.server_path(&n.proxy_id)?;
+        transaction::ready(&proxy)?;
         ensure!(
             app.server(&n.proxy_id)?["framework"] == "Velocity",
             "Missing linked proxy"
@@ -300,7 +313,13 @@ pub fn validate_start(app: &App, id: &str) -> Result<()> {
         let secret = credentials(&proxy, &doc)?;
         routes(&mut doc, &n.backends, &n.backends)?;
         for b in &n.backends {
-            check(app, &app.server_path(&b.id)?, b, &secret)?;
+            let backend = app.server_path(&b.id)?;
+            transaction::ready(&backend)?;
+            ensure!(
+                eligible(&app.server(&b.id)?),
+                "Missing linked Paper or Purpur server"
+            );
+            check(app, &backend, b, &secret)?;
         }
     }
     Ok(())

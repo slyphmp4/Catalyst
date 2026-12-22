@@ -11,14 +11,24 @@ cat > "$profile/servers.json" <<JSON
   {"id":"hub","name":"Lobby","framework":"Paper","version":"26.4","serverPath":"$profile/servers/hub","status":"Offline","ramMB":2048,"players":"0/20"}
 ]
 JSON
+mkdir -p "$profile/servers/hybrid/.catalyst"
+cat > "$profile/servers/hybrid/.catalyst/cardboard.json" <<'JSON'
+{"game":"26.4","loader":"0.20.1","installer":"1.1.1","info":{"source":"fork","version":"26.4.3","api":"0.170.0+26.4.1"},"systems":[{"projectId":"P7dR8mSH","versionId":"fixture"},{"projectId":"SVKv1SZo","versionId":"bundled"}]}
+JSON
+printf 'online-mode=true\nserver-port=25590\n' > "$profile/servers/hub/server.properties"
+printf '%064d' 0 > "$profile/servers/proxy/forwarding.secret"
 cat > "$profile/servers/proxy/velocity.toml" <<'TOML'
 bind="127.0.0.1:25577"
 motd="Native UI checks"
 show-max-players=100
 online-mode=true
 player-info-forwarding-mode="modern"
+forwarding-secret-file="forwarding.secret"
 [servers]
 try=[]
+[forced-hosts]
+[advanced]
+compression-level=-1
 TOML
 target/debug/catalyst --data-dir "$profile" &
 pid=$!
@@ -37,6 +47,9 @@ open_command() {
   sleep 1
   xdotool key Return
 }
+click_at() {
+  xdotool mousemove --window "$window" "$1" "$2" click 1
+}
 capture_window home
 xdotool key --clearmodifiers ctrl+k
 capture_window palette
@@ -44,14 +57,20 @@ xdotool type --delay 100 "open survival"
 sleep 1
 xdotool key Return
 capture_window cardboard
+click_at 998 100
+capture_window components
 open_command "open gateway"
 capture_window velocity
+click_at 505 100
+capture_window network
+click_at 825 100
+capture_window properties
 open_command "create new"
 capture_window create
 xdotool key Escape
 kill -0 "$pid"
 # Require a visible response, including navigation after the search closes.
-for state in palette cardboard velocity create; do
+for state in palette cardboard components velocity network properties create; do
   changed=$(compare -metric AE "$output/home.png" "$output/$state.png" null: 2>&1 || true)
   echo "$state changed $changed pixels"
   awk -v n="$changed" 'BEGIN {exit !(n+0>2000)}'
