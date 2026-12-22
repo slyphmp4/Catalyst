@@ -15,7 +15,7 @@ import { useServerStore } from '@/stores/serverStore'
 
 function defaultServer(servers: ServerRecord[]) {
   const enabled = servers.filter(server => server.analyticsEnabled &&
-    (server.framework === 'Paper' || server.framework === 'Purpur'))
+    (server.framework === 'Paper' || server.framework === 'Purpur' || server.framework === 'Cardboard'))
   return enabled.find(server => server.status === 'Online') ?? enabled[0]
     ?? servers.find(server => server.status === 'Online') ?? servers[0]
 }

@@ -1,3 +1,8 @@
+import type { ModrinthProjectType, ServerRecord } from "@shared/types";
+import { cardboardTarget } from "@shared/cardboard-policy";
+import { verifyCardboard, readCardboardState } from "./lib/cardboard-runtime";
+import { isSystemProject } from "./lib/cardboard-content";
+import { getJavaVersion } from "./lib/java-manager";
 import { changeVelocityNetwork, isNetworkMember, assertNetworkTransactionClear } from "./lib/velocity-network";
 import type { NetworkAction } from "@shared/velocity-network";
 import type { VelocityPropertyEdit } from "@shared/velocity-properties";
@@ -12,7 +17,7 @@ import { fabricLoaderService } from "./lib/fabric-loader-service";
 import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
-import { updateFabricLoader } from "./lib/server-manager";
+import { updateFabricLoader, updateCardboard } from "./lib/server-manager";
 import { consoleLog } from "./lib/console-log";
 import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
@@ -393,6 +398,8 @@ app.whenReady().then(() => {
 
   // Server management IPC
   handleTrusted("listServerVersions", (_event, platform: string) => listServerVersions(platform));
+  handleTrusted("updateCardboard", (_event, id: string, action: "update" | "rollback") =>
+    updateCardboard(id, action, () => isRunning(id) || isBackupInProgress(id)));
   handleTrusted("listFabricLoaders", (_event, version: string) => fabricLoaderService.list(version));
   handleTrusted("updateFabricLoader", (_event, id: string, selection: string) => {
     if (typeof id !== "string" || typeof selection !== "string") return { success: false, error: "Invalid Fabric update request" };
@@ -636,7 +643,33 @@ app.whenReady().then(() => {
     return copyServerFile(serverId, relativePath, newName);
   });
 
+  async function hybridScope(id: string, type: ModrinthProjectType) {
+    const server = await getServer(id);
+    if (!server || server.framework !== "Cardboard") throw new Error("Cardboard server not found");
+    const { systems } = await readCardboardState(server.serverPath, server.version);
+    return { target: cardboardTarget(type, server.version), hybrid: { systems } };
+  }
+
+  async function hybridMutation(server: ServerRecord, projectId: string, type: ModrinthProjectType) {
+    if (server.status !== "Offline" || isRunning(server.id) || isBackupInProgress(server.id)) {
+      throw new Error("Stop the server before changing Cardboard content");
+    }
+    if (typeof projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(projectId) || isSystemProject(projectId)) {
+      throw new Error("Invalid project or protected system component");
+    }
+    const target = cardboardTarget(type, server.version);
+    const state = await verifyCardboard(server.serverPath, server.version, server.jarFile);
+    const java = server.javaPath ? await getJavaVersion(server.javaPath) : await getRequiredJavaVersion(server.version);
+    if (!java) throw new Error("Cannot verify Java");
+    return { target, runtime: { minecraft: server.version, fabricloader: state.loader, java: String(java),
+      includeLoaderLibraries: true, hybrid: { systems: state.systems } } };
+  }
+
   handleTrusted("searchModrinth", async (_event, params) => {
+    if (params.serverId !== undefined) {
+      const { target, hybrid } = await hybridScope(params.serverId, params.projectType);
+      return searchModrinthProjects({ ...params, ...target }, hybrid);
+    }
     return searchModrinthProjects(params);
   });
 
@@ -644,7 +677,11 @@ app.whenReady().then(() => {
     return getModrinthProjectDetails(projectId);
   });
 
-  handleTrusted("listModrinthVersions", async (_event, projectId: string, loader?: string, gameVersion?: string) => {
+  handleTrusted("listModrinthVersions", async (_event, projectId: string, loader?: string, gameVersion?: string, scope?: { serverId: string; projectType: ModrinthProjectType }) => {
+    if (scope) {
+      const { target, hybrid } = await hybridScope(scope.serverId, scope.projectType);
+      return listModrinthVersions(projectId, target.loader, target.gameVersion, hybrid);
+    }
     return listModrinthVersions(projectId, loader, gameVersion);
   });
 
@@ -659,6 +696,10 @@ app.whenReady().then(() => {
     if (!release) throw new Error("Another server operation is in progress");
     try {
       const server = await getServer(id);
+      if (server?.framework === "Cardboard") {
+        const { target, runtime } = await hybridMutation(server, request?.projectId, request?.projectType);
+        return await previewFabricInstall(server.serverPath, { ...request, ...target }, runtime);
+      }
       if (!server || server.framework !== "Fabric" || !server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
       if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
       if (!request || request.projectType !== "mod") throw new Error("Invalid Fabric mod request");
@@ -674,6 +715,10 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Cardboard") {
+        const { target, runtime } = await hybridMutation(server, request?.projectId, request?.projectType);
+        return await installModrinthProject(server.serverPath, { ...request, ...target }, runtime);
+      }
       if (server.framework === "Fabric") {
         if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
         if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
@@ -700,6 +745,10 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, updated: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Cardboard") {
+        const { target, runtime } = await hybridMutation(server, request?.projectId, request?.projectType);
+        return await updateModrinthInstall(server.serverPath, { ...request, ...target }, runtime);
+      }
       if (server.framework === "Fabric") {
         if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
         if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
@@ -723,7 +772,7 @@ app.whenReady().then(() => {
     return checkForUpdates();
   });
 
-  handleTrusted("removeModrinthInstall", async (_event, id: string, projectId: string) => {
+  handleTrusted("removeModrinthInstall", async (_event, id: string, projectId: string, projectType: ModrinthProjectType) => {
     const release = acquireServerLifecycleLock(id);
     if (!release) return { success: false, error: "Another server operation is in progress" };
     try {
@@ -731,7 +780,11 @@ app.whenReady().then(() => {
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
       if (server.framework === "Velocity" && (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline")) throw new Error("Stop Velocity before changing plugins");
-      return await removeModrinthInstall(server.serverPath, projectId);
+      if (server.framework === "Cardboard") {
+        const { runtime } = await hybridMutation(server, projectId, projectType);
+        return await removeModrinthInstall(server.serverPath, projectId, projectType, runtime);
+      }
+      return await removeModrinthInstall(server.serverPath, projectId, projectType);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     } finally { release(); }

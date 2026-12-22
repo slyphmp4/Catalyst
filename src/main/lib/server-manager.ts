@@ -1,3 +1,5 @@
+import { applyCardboard, assertCardboardEditable, describeCardboard, HYBRID_LAUNCHER } from "./cardboard-runtime";
+import { getJavaVersion } from "./java-manager";
 import { decorateNetworkRecords, isNetworkMember, assertNetworkTransactionClear, assertNetworkFileEditable } from "./velocity-network";
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -55,7 +57,7 @@ function getCatalystPluginJarPath(): string {
 
 /**
  * Copies the CatalystAnalytics plugin JAR into the server's plugins/ directory.
- * Only installs for plugin-compatible frameworks (Paper, Purpur).
+ * Only installs for plugin-compatible frameworks (Paper, Purpur, Cardboard).
  * Returns true if the plugin was installed, false otherwise.
  */
 export async function installCatalystPlugin(serverPath: string): Promise<boolean> {
@@ -93,7 +95,7 @@ async function analyticsSource(serverId: string): Promise<
 > {
   const server = await getServer(serverId);
   if (!server) return { success: false, error: "Server not found" };
-  if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
+  if (!["Paper", "Purpur", "Cardboard"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
   if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
 
   const root = server.serverPath;
@@ -443,6 +445,10 @@ async function tryLoadBackup(): Promise<ServerRecord[] | null> {
   return null;
 }
 
+// A first launch can trigger recovery while createServer is still populating a folder.
+// Treating it as an orphan would persist an extra "Unknown" record pointing at the same world.
+const pendingServerFolders = new Set<string>();
+
 /**
  * Attempts to recover server records by scanning the servers directory for orphaned folders.
  * This is a last-resort recovery mechanism.
@@ -459,6 +465,7 @@ async function recoverFromOrphanedFolders(alreadyLoadedServers: ServerRecord[]):
       if (!entry.isDirectory()) continue;
 
       const serverPath = path.join(SERVERS_DIR, entry.name);
+      if (pendingServerFolders.has(serverPath)) continue;
 
       // Check if this folder might be a server (has server.jar or similar)
       try {
@@ -770,10 +777,12 @@ export async function createServer(
     await fs.mkdir(SERVERS_DIR, { recursive: true });
     await fs.mkdir(finalDir, { recursive: false });
     createdDirectory = finalDir;
+    pendingServerFolders.add(finalDir);
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
-    const downloadInfo = await resolveFrameworkDownload(params.framework, params.version, params.fabricLoaderSelection);
+    const hybrid = params.framework === "Cardboard";
+    const downloadInfo = hybrid ? undefined : await resolveFrameworkDownload(params.framework, params.version, params.fabricLoaderSelection);
 
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });
@@ -793,6 +802,7 @@ export async function createServer(
             });
         });
     } catch(err) {
+        if (hybrid) throw err;
         console.error("Failed to pre-download Java:", err);
         // We don't fail the server creation if Java fails, we just log it.
         // It will try again at server start if needed.
@@ -803,7 +813,7 @@ export async function createServer(
 
     // For Fabric, the jar filename is the launcher jar; for others, save as server.jar
     const destFilename = sanitizeDownloadFileName(
-      downloadInfo.jarFile === "server.jar" ? "server.jar" : downloadInfo.jarFile
+      downloadInfo?.jarFile ?? HYBRID_LAUNCHER
     );
     const jarPath = path.join(finalDir, destFilename);
     const onDownloadProgress = (downloaded: number, total: number) => {
@@ -836,7 +846,10 @@ export async function createServer(
         });
       }
     };
-    if (isProxy) await downloadVelocityArtifact(downloadInfo as VelocityArtifact, jarPath, onDownloadProgress);
+    if (!downloadInfo) {
+      sendProgress({ stage: "downloading", message: "Checking Fabric Loader, Fabric API and Cardboard...", percent: 35 });
+      await applyCardboard(finalDir, params.version, String(await getRequiredJavaVersion(params.version)), "create");
+    } else if (isProxy) await downloadVelocityArtifact(downloadInfo as VelocityArtifact, jarPath, onDownloadProgress);
     else await downloadFile(downloadInfo.url, jarPath, onDownloadProgress, downloadInfo.hashes);
 
     if (isProxy) {
@@ -862,7 +875,7 @@ export async function createServer(
 
     // 5. Create server record (EULA not yet accepted)
     // 5b. Install CatalystAnalytics plugin if requested and framework supports plugins
-    const pluginCompatible = params.framework === "Paper" || params.framework === "Purpur";
+    const pluginCompatible = hybrid || params.framework === "Paper" || params.framework === "Purpur";
     const analyticsEnabled = !!(params.enableAnalytics && pluginCompatible);
     if (analyticsEnabled) {
       sendProgress({ stage: "writing-files", message: "Installing CatalystAnalytics plugin...", percent: 90 });
@@ -899,13 +912,37 @@ export async function createServer(
     await saveServerList(servers);
 
     sendProgress({ stage: "done", message: "Server created successfully!", percent: 100 });
-    return { success: true, server: serverRecord };
+    return { success: true, server: await describeCardboard(serverRecord) };
   } catch (err) {
     if (createdDirectory && !persisted) await fs.rm(createdDirectory,{recursive:true,force:true}).catch(console.warn);
     const errorMessage = err instanceof Error ? err.message : "Unknown error occurred";
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };
+  } finally {
+    if (createdDirectory) pendingServerFolders.delete(createdDirectory);
   }
+}
+
+export async function updateCardboard(id: string, action: "update" | "rollback", isActive: () => boolean) {
+  return withServerLifecycleLock(id, async () => {
+    if (action !== "update" && action !== "rollback") throw new Error("Invalid Cardboard action");
+    const server = await getServer(id);
+    if (!server || server.framework !== "Cardboard" || server.jarFile !== HYBRID_LAUNCHER ||
+        !validateServerPath(server.serverPath) || path.resolve(server.serverPath) === path.resolve(SERVERS_DIR)) {
+      throw new Error("Invalid Cardboard server");
+    }
+    const check = async () => {
+      const current = (await loadServerList()).find(s => s.id === id);
+      if (isActive() || current?.status !== "Offline" || current.framework !== server.framework ||
+          current.serverPath !== server.serverPath || current.version !== server.version || current.jarFile !== server.jarFile ||
+          current.javaPath !== server.javaPath) throw new Error("Stop the server before changing Cardboard components");
+    };
+    await check();
+    const java = server.javaPath ? await getJavaVersion(server.javaPath) : await getRequiredJavaVersion(server.version);
+    if (!java) throw new Error("Unable to verify Java");
+    const changed = await applyCardboard(server.serverPath, server.version, String(java), action, check);
+    return { success: true, changed };
+  });
 }
 
 export async function updateFabricLoader(
@@ -960,7 +997,7 @@ export async function updateFabricLoader(
 }
 
 export async function getServers(): Promise<ServerRecord[]> {
-  return decorateNetworkRecords(await loadServerList());
+  return decorateNetworkRecords(await Promise.all((await loadServerList()).map(describeCardboard)));
 }
 
 export async function deleteServer(
@@ -1324,6 +1361,7 @@ export async function writeServerFile(
     const server = servers.find((s) => s.id === serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
     await assertNetworkFileEditable(serverId, relativePath);
 
     let targetPath: string;
@@ -1360,7 +1398,8 @@ export async function deleteServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let targetPath: string;
       try {
@@ -1389,7 +1428,8 @@ export async function renameServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1416,6 +1456,7 @@ export async function renameServerFile(
       }
 
       try {
+          if (server.framework === "Cardboard") assertCardboardEditable(path.relative(serverRoot, newPath));
           await assertNetworkFileEditable(serverId, path.relative(serverRoot, newPath));
       await renameWithoutOverwrite(oldPath, newPath);
           return { success: true };
@@ -1436,7 +1477,8 @@ export async function copyServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
-    await assertNetworkFileEditable(serverId, relativePath);
+      if (server.framework === "Cardboard") assertCardboardEditable(relativePath);
+      await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1463,6 +1505,7 @@ export async function copyServerFile(
       }
 
       try {
+          if (server.framework === "Cardboard") assertCardboardEditable(path.relative(serverRoot, destPath));
           await assertNetworkFileEditable(serverId, path.relative(serverRoot, destPath));
       await copyWithoutOverwrite(sourcePath, destPath);
           return { success: true };
@@ -1585,6 +1628,7 @@ export async function importServer(
     // Create server directory
     await fs.mkdir(serverPath, { recursive: true });
 
+    pendingServerFolders.add(serverPath);
     // Extract all files except manifest (with zip slip protection)
     const resolvedServerPath = path.resolve(serverPath);
     let totalUncompressedBytes = 0;
@@ -1636,13 +1680,15 @@ export async function importServer(
     servers.push(newServer);
     await saveServerList(servers);
 
-    return { success: true, server: newServer };
+    return { success: true, server: await describeCardboard(newServer) };
   } catch (err) {
     if (serverPath) {
       await fs.rm(serverPath, { recursive: true, force: true }).catch(() => {});
     }
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };
+  } finally {
+    if (serverPath) pendingServerFolders.delete(serverPath);
   }
 }
 

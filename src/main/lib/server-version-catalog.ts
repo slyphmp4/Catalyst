@@ -1,3 +1,4 @@
+import { cardboardCatalog, createCardboardCatalog } from "./cardboard-catalog";
 import type { ServerVersionCatalog } from "@shared/types";
 import { isVelocityVersion } from "@shared/velocity-policy";
 
@@ -73,9 +74,11 @@ export function parseServerVersions(platform: Platform, data: unknown): string[]
 }
 
 export function createServerVersionCatalog(fetcher: typeof fetch = fetch, now = Date.now) {
+  const hybrid = fetcher === fetch && now === Date.now ? cardboardCatalog : createCardboardCatalog(fetcher, now);
   const cache = new Map<Platform, { versions: string[]; timestamp: number }>();
   const pending = new Map<Platform, Promise<ServerVersionCatalog>>();
   return async (platform: string): Promise<ServerVersionCatalog> => {
+    if (platform === "Cardboard") return { versions: [...(await hybrid()).keys()].sort(compareVersions), stale: false };
     if (typeof platform !== "string" || !isPlatform(platform)) throw new Error("Unsupported server platform");
     const previous = cache.get(platform);
     if (previous && now() - previous.timestamp < TTL_MS) {

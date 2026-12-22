@@ -129,6 +129,7 @@ export type ServerRecord = {
   serverPath: string;
   eulaAccepted?: boolean;
   jarFile?: string;
+  cardboard?: CardboardInfo;
   fabricLoaderVersion?: string;
   fabricInstallerVersion?: string;
   javaPath?: string;
@@ -164,6 +165,14 @@ export type FileEntry = {
 export type ServerVersionCatalog = { versions: string[]; stale: boolean };
 
 // A concrete version is validated against the selected Minecraft release by the main process.
+export type CardboardInfo = {
+  source: "fork" | "official";
+  version: string;
+  api: string;
+  common?: string;
+  rollback?: string;
+};
+
 export type FabricLoaderSelection = string;
 export type FabricVersionOption = { version: string; stable: boolean };
 export type FabricLoaderCatalog = { versions: FabricVersionOption[]; stale: boolean };
@@ -232,6 +241,7 @@ export type ServerProperty = {
 export type ModrinthProjectType = "plugin" | "mod";
 
 export type ModrinthSearchParams = {
+  serverId?: string;
   query: string;
   projectType: ModrinthProjectType;
   loader?: string;
@@ -257,6 +267,7 @@ export type ModrinthSearchHit = {
 };
 
 export type ModrinthSearchResult = {
+  conflicts?: string[];
   hits: ModrinthSearchHit[];
   totalHits: number;
 };
@@ -388,11 +399,11 @@ export type RenameServerFileFn = (serverId: string, relativePath: string, newNam
 export type CopyServerFileFn = (serverId: string, relativePath: string, newName: string) => Promise<{ success: boolean; error?: string }>;
 export type GetServerLogsFn = (serverId: string) => Promise<ConsoleLine[]>;
 export type SearchModrinthFn = (params: ModrinthSearchParams) => Promise<ModrinthSearchResult>;
-export type ListModrinthVersionsFn = (projectId: string, loader?: string, gameVersion?: string) => Promise<ModrinthVersionOption[]>;
+export type ListModrinthVersionsFn = (projectId: string, loader?: string, gameVersion?: string, scope?: { serverId: string; projectType: ModrinthProjectType }) => Promise<ModrinthVersionOption[]>;
 export type ListModrinthInstallsFn = (serverId: string, projectType: ModrinthProjectType) => Promise<ModrinthInstallEntry[]>;
 export type InstallModrinthProjectFn = (serverId: string, request: ModrinthInstallRequest) => Promise<ModrinthInstallResult>;
 export type UpdateModrinthInstallFn = (serverId: string, request: ModrinthInstallRequest) => Promise<ModrinthUpdateResult>;
-export type RemoveModrinthInstallFn = (serverId: string, projectId: string) => Promise<{ success: boolean; error?: string }>;
+export type RemoveModrinthInstallFn = (serverId: string, projectId: string, projectType?: ModrinthProjectType) => Promise<{ success: boolean; error?: string }>;
 export type GetModrinthProjectFn = (projectId: string) => Promise<ModrinthProjectDetails>;
 export type OpenExternalFn = (url: string) => Promise<void>;
 

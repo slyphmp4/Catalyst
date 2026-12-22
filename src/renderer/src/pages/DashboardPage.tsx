@@ -311,7 +311,7 @@ export function DashboardPage() {
                         <p className="mt-1 text-[11.5px] text-muted-foreground">Three steps from empty workspace to online server.</p>
                     </div>
                     {[
-                        { icon: Server, step: "01", title: "Choose your runtime", detail: "Paper, Purpur, Fabric or Vanilla" },
+                        { icon: Server, step: "01", title: "Choose your runtime", detail: "Vanilla, Fabric, Cardboard, Paper, Purpur or Velocity" },
                         { icon: Square, step: "02", title: "Review resources", detail: "Set memory and optional analytics" },
                         { icon: Play, step: "03", title: "Start and monitor", detail: "Console, players and health in one place" },
                     ].map(item => (

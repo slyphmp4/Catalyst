@@ -79,6 +79,7 @@ try {
     // Server management
     listServerVersions: (platform: string): Promise<import("@shared/types").ServerVersionCatalog> =>
       ipcRenderer.invoke("listServerVersions", platform),
+    updateCardboard: (id: string, action: "update" | "rollback") => ipcRenderer.invoke("updateCardboard", id, action),
     listFabricLoaders: (version: string): Promise<import("@shared/types").FabricLoaderCatalog> =>
       ipcRenderer.invoke("listFabricLoaders", version),
     updateFabricLoader: (id: string, selection: string): Promise<{ success: boolean; error?: string }> =>
@@ -163,9 +164,10 @@ try {
     listModrinthVersions: (
       projectId: string,
       loader?: string,
-      gameVersion?: string
+      gameVersion?: string,
+      scope?: { serverId: string; projectType: ModrinthProjectType }
     ): Promise<ModrinthVersionOption[]> =>
-      ipcRenderer.invoke("listModrinthVersions", projectId, loader, gameVersion),
+      ipcRenderer.invoke("listModrinthVersions", projectId, loader, gameVersion, scope),
     listModrinthInstalls: (
       serverId: string,
       projectType: ModrinthProjectType
@@ -185,9 +187,10 @@ try {
       ipcRenderer.invoke("updateModrinthInstall", serverId, request),
     removeModrinthInstall: (
       serverId: string,
-      projectId: string
+      projectId: string,
+      projectType?: ModrinthProjectType
     ): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke("removeModrinthInstall", serverId, projectId),
+      ipcRenderer.invoke("removeModrinthInstall", serverId, projectId, projectType),
     
     createBackup: (serverId: string, name?: string): Promise<{ success: boolean; error?: string; backup?: BackupEntry; started?: boolean }> =>
       ipcRenderer.invoke("createBackup", serverId, name),

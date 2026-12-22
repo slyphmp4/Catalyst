@@ -1,3 +1,4 @@
+import { verifyCardboard } from "./cardboard-runtime";
 import { assertNetworkTransactionClear, reserveNetworkMutation, validateNetworkStart } from "./velocity-network";
 import { consoleLog, createLogDecoder } from "./console-log";
 import { stopNgrokTunnel } from "./ngrok-tunnels";
@@ -384,6 +385,7 @@ export async function startServer(
     const server = await getServer(serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    if (server.framework === "Cardboard") await verifyCardboard(server.serverPath, server.version, server.jarFile);
     await validateNetworkStart(server, await getServers());
     if (startup.cancelled) throw new Error("Startup cancelled");
     startingPublished = true;
@@ -417,7 +419,7 @@ export async function startServer(
 
     if (startup.cancelled) throw new Error("Startup cancelled");
     // Ensure CatalystAnalytics plugin is installed if analytics is enabled
-    if (server.analyticsEnabled && supportsInServerStats(server.framework)) {
+    if (server.analyticsEnabled && (supportsInServerStats(server.framework) || server.framework === "Cardboard")) {
       try {
         const installed = await installCatalystPlugin(server.serverPath);
         if (installed) {

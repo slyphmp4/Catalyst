@@ -90,6 +90,7 @@ declare global {
       onWindowStateChanged: OnWindowStateChangedFn;
       onResizeStep: OnResizeStepFn;
       listServerVersions: (platform: string) => Promise<import("@shared/types").ServerVersionCatalog>;
+      updateCardboard: (id: string, action: "update" | "rollback") => Promise<{ success: boolean; changed?: boolean; error?: string }>;
       listFabricLoaders: (version: string) => Promise<import("@shared/types").FabricLoaderCatalog>;
       updateFabricLoader: (id: string, selection: string) => Promise<{ success: boolean; error?: string }>;
       createServer: CreateServerFn;

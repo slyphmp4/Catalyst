@@ -3,6 +3,23 @@ export type DependencyReference = {
   version_id?: string | null;
   dependency_type: "required" | "optional" | "incompatible" | "embedded";
 };
+type Reference = { projectId?: string | null; versionId?: string | null };
+export type Constraints = { requires?: Reference[]; incompatible?: Reference[] };
+
+// Keep exact requirements and exclusions locally so offline rollback can
+// check both catalogs without relying on the availability of Modrinth.
+export function constraintsOf(dependencies: DependencyReference[] = []): Constraints {
+  const constraints: Constraints = {};
+  for (const dep of dependencies) {
+    if (dep.dependency_type !== "required" && dep.dependency_type !== "incompatible") continue;
+    const key = dep.dependency_type === "required" ? "requires" : "incompatible";
+    const refs: Reference[] = constraints[key] ?? [];
+    refs.push({ projectId: dep.project_id, versionId: dep.version_id });
+    constraints[key] = refs;
+  }
+  return constraints;
+}
+
 export type DependencyVersion = {
   id: string;
   project_id?: string;
@@ -14,6 +31,8 @@ export type DependencyVersion = {
 export type InstalledDependency = { projectId: string; versionId: string };
 export type PlannedDependency<V extends DependencyVersion> = { projectId: string; version: V; action: "install" | "replace" | "keep" };
 type Source<V extends DependencyVersion> = {
+  loaders?: readonly string[];
+  systems?: { projectId: string; versionId: string }[];
   list: (projectId: string) => Promise<V[]>;
   exact: (versionId: string) => Promise<V>;
   serverAllowed: (projectId: string) => Promise<boolean>;
@@ -34,6 +53,9 @@ export async function planFabricDependencies<V extends DependencyVersion>(
   game: string,
   source: Source<V>
 ): Promise<PlannedDependency<V>[]> {
+  const supports = (v: V) => Array.isArray(v.loaders) && (source.loaders ?? ["fabric"]).some(loader => v.loaders.includes(loader));
+  const system = (project: string) => source.systems?.find(s => s.projectId === project);
+  if (system(root.projectId)) throw new Error("System component managed by Cardboard settings");
   const maxNodes = 128;
   const maxEdges = 1024;
   if (installed.length > maxNodes) throw new Error("Too many installed mods to verify");
@@ -58,7 +80,7 @@ export async function planFabricDependencies<V extends DependencyVersion>(
   }
   function compatible(v: V, project: string) {
     checkId(project); checkId(v.id);
-    if (v.project_id !== project || !Array.isArray(v.loaders) || !v.loaders.includes("fabric") ||
+    if (v.project_id !== project || !supports(v) ||
         !Array.isArray(v.game_versions) || !v.game_versions.includes(game)) {
       throw new Error("Incompatible Fabric/Minecraft version for " + project);
     }
@@ -88,7 +110,7 @@ export async function planFabricDependencies<V extends DependencyVersion>(
     }
     if (version) return exact(version);
     const candidates = (await source.list(project)).filter(v =>
-      v.project_id === project && Array.isArray(v.loaders) && v.loaders.includes("fabric") &&
+      v.project_id === project && supports(v) &&
       Array.isArray(v.game_versions) && v.game_versions.includes(game));
     const candidate = candidates.find(v => v.version_type === "release") ?? candidates[0];
     if (!candidate) throw new Error("No compatible required dependency: " + project);
@@ -109,6 +131,11 @@ export async function planFabricDependencies<V extends DependencyVersion>(
       if (!dep || !["required", "optional", "incompatible", "embedded"].includes(dep.dependency_type)) throw new Error("Invalid dependency type");
       if (dep.dependency_type !== "required") continue;
       const ref = await identify(dep);
+      const managed = system(ref.project);
+      if (managed) {
+        if (ref.version && ref.version !== managed.versionId) throw new Error("Incompatible system dependency: " + ref.project);
+        continue;
+      }
       await visit(ref.project, await choose(ref.project, ref.version), depth + 1);
     }
     visiting.delete(project);
@@ -132,7 +159,8 @@ export async function planFabricDependencies<V extends DependencyVersion>(
       if (dep.dependency_type !== "required" && dep.dependency_type !== "incompatible") continue;
       const ref = await identify(dep);
       const other = selected.get(ref.project);
-      const matches = !!other && (!ref.version || other.id === ref.version);
+      const managed = system(ref.project);
+      const matches = managed ? !ref.version || ref.version === managed.versionId : !!other && (!ref.version || other.id === ref.version);
       if (dep.dependency_type === "required" && !matches) throw new Error("Unsatisfied dependency of " + project + ": " + ref.project);
       if (dep.dependency_type === "incompatible" && matches) throw new Error("Incompatible mods: " + project + " and " + ref.project);
     }

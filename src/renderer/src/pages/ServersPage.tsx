@@ -246,7 +246,7 @@ export function ServersPage() {
             fabricLoaderSelection: framework === "Fabric" ? resolvedLoader?.version : undefined,
             ramMB: effectiveRamMB,
             proxyId: canAutoLinkBackend(framework,version) && proxies.some(p=>p.id===proxyId) ? proxyId : undefined,
-            enableAnalytics: enableAnalytics && (framework === "Paper" || framework === "Purpur"),
+            enableAnalytics: enableAnalytics && (framework === "Paper" || framework === "Purpur" || framework === "Cardboard"),
         })
 
         setIsCreating(false)
@@ -511,6 +511,7 @@ export function ServersPage() {
                                                 <SelectItem value="Paper">Paper</SelectItem>
                                                 <SelectItem value="Purpur">Purpur</SelectItem>
                                                 <SelectItem value="Fabric">Fabric</SelectItem>
+                                                <SelectItem value="Cardboard">Cardboard — Fabric + Plugins</SelectItem>
                                                 <SelectItem value="Vanilla">Vanilla</SelectItem>
                                                 <SelectItem value="Velocity">Velocity (Proxy)</SelectItem>
                                             </SelectContent>
@@ -527,6 +528,15 @@ export function ServersPage() {
                                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                                         <span>Showing cached versions; the provider is unavailable.</span>
                                         <Button variant="ghost" size="sm" disabled={isCreating} onClick={() => { setVersionCatalog(null); setCatalogRetry(n => n + 1) }}>Retry</Button>
+                                    </div>
+                                )}
+                                {framework === "Cardboard" && (
+                                    <div className="space-y-1 rounded-lg border border-border p-3.5">
+                                        <p className="text-sm font-medium">Fabric Loader · Fabric API · Cardboard</p>
+                                        <p className="text-xs leading-relaxed text-muted-foreground">
+                                            Catalyst installs compatible stable builds automatically.
+                                            {version && (" Cardboard source · " + (/^26\.[234]$/.test(version) ? "slyphmp4" : "CardboardPowered"))}
+                                        </p>
                                     </div>
                                 )}
                                 {framework === "Fabric" && version && (
@@ -599,7 +609,7 @@ export function ServersPage() {
                                     {!proxySelectionValid&&<p className="text-xs text-destructive">Stop the selected proxy or choose Standalone server.</p>}
                                     <p className="text-xs text-muted-foreground">{canAutoLinkBackend(framework,version)?"Catalyst will assign a local port and configure secure forwarding. The proxy must be stopped.":"This platform/version needs a dedicated forwarding adapter. Automatic linking is not supported yet."}</p>
                                 </div>}
-                                {(framework === "Paper" || framework === "Purpur") && (
+                                {(framework === "Paper" || framework === "Purpur" || framework === "Cardboard") && (
                                     <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 p-3.5">
                                         <div>
                                             <p className="text-sm font-medium">Enable CatalystAnalytics</p>
@@ -707,7 +717,7 @@ export function ServersPage() {
                                 <div className="min-w-0 flex-1">
                                     <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Linked to Velocity"><title>{`Linked to ${proxies.find(p=>p.id===server.proxyLink?.proxyId)?.name??"Velocity"}`}</title></Link2>}</p>
                                     <p className="mt-0.5 text-[12px] text-muted-foreground">
-                                        {server.framework} {server.version}{server.framework === "Fabric" && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
+                                        {server.framework} {server.version}{(server.framework === "Fabric" || server.framework === "Cardboard") && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
                                     </p>
                                 </div>
                                 <span

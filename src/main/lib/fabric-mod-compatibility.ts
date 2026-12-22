@@ -139,6 +139,17 @@ async function inspect(source: string | Buffer, origin: string, budget: Budget, 
   }
   return result;
 }
+export async function inspectFabricJar(file: string) {
+  const stat = await assertRegularServerFile(file);
+  if (stat.size > 128 * 1024 ** 2) throw new Error("System component exceeds size limit");
+  return (await inspect(file, path.basename(file), { bytes: 0, jars: 0, entries: 0 })).map(item => item.metadata);
+}
+
+export async function readPluginDescriptors(file: string) {
+  return scan(file, new Map([["plugin.yml", MAX_METADATA], ["paper-plugin.yml", MAX_METADATA]]),
+    { bytes: 0, jars: 0, entries: 0 });
+}
+
 export function verifyFabricGraph(candidates: Candidate[], runtime: { minecraft: string; fabricloader: string; java?: string }): string[] {
   const providers = new Map<string, { version: string; candidate?: Candidate }>();
   for (const [id, value] of Object.entries({ minecraft: runtime.minecraft, fabricloader: runtime.fabricloader, java: runtime.java })) if (value) providers.set(id, { version: value });
@@ -172,7 +183,7 @@ export function verifyFabricGraph(candidates: Candidate[], runtime: { minecraft:
 }
 export type FabricRuntime = { minecraft: string; fabricloader: string; java?: string; includeLoaderLibraries?: boolean };
 const loaderArtifacts = new Map<string, Buffer>();
-async function fetchLoaderArtifact(version: string): Promise<Buffer> {
+export async function fetchLoaderArtifact(version: string): Promise<Buffer> {
   if (!/^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version) || version.length > 64) throw new Error("Invalid Fabric Loader version");
   const cached = loaderArtifacts.get(version);
   if (cached) return cached;
@@ -210,7 +221,7 @@ export async function inspectLoaderLibraries(artifact: Buffer, version: string):
   return candidates.slice(1);
 }
 type ProjectedChange = { previous?: string; target?: string; staged?: string };
-export async function assertFabricModCompatibility(root: string, runtime: FabricRuntime, changes: ProjectedChange[] = []): Promise<string[]> {
+export async function assertFabricModCompatibility(root: string, runtime: FabricRuntime, changes: ProjectedChange[] = [], loaderArtifact?: Buffer): Promise<string[]> {
   const mods = resolveSafeServerPath(root, "mods");
   const override = resolveSafeServerPath(root, "config/fabric_loader_dependencies.json");
   try { await fs.lstat(override); throw new Error("Fabric dependency overrides require manual review"); }
@@ -268,7 +279,7 @@ export async function assertFabricModCompatibility(root: string, runtime: Fabric
     candidates.push(...inspected);
   }
   if (runtime.includeLoaderLibraries && candidates.length) {
-    candidates.unshift(...await inspectLoaderLibraries(await fetchLoaderArtifact(runtime.fabricloader), runtime.fabricloader));
+    candidates.unshift(...await inspectLoaderLibraries(loaderArtifact ?? await fetchLoaderArtifact(runtime.fabricloader), runtime.fabricloader));
   }
   return verifyFabricGraph(candidates, runtime);
 }
