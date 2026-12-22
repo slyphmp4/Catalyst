@@ -2,7 +2,7 @@ pub(crate) mod cardboard;
 pub(crate) mod catalog;
 mod create;
 pub(crate) mod fabric;
-mod java;
+pub(crate) mod java;
 mod parse;
 
 use crate::{App, extras, store, util};
@@ -615,8 +615,7 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         stats.online_players.remove(index);
         changed = true;
     }
-    let roster_changed = changed;
-    let mut roster_changed = roster_changed;
+    let mut roster_changed = changed;
     if state.proxy {
         if let Some(n) = parse::proxy_players(&line) {
             roster_changed = stats.player_count != n;
@@ -625,12 +624,12 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         }
     } else {
         stats.player_count = stats.online_players.len();
-        if state.tick_query {
-            if let Some(rate) = parse::tick_feedback(message, &mut state.tick_paused) {
-                stats.tps = Some(rate);
-                stats.tps_estimated = true;
-                changed = true;
-            }
+        if state.tick_query
+            && let Some(rate) = parse::tick_feedback(message, &mut state.tick_paused)
+        {
+            stats.tps = Some(rate);
+            stats.tps_estimated = true;
+            changed = true;
         }
     }
     if let Some(tps) = tps.filter(|value| value.is_finite()) {

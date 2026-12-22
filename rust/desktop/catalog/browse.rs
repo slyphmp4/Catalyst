@@ -120,6 +120,17 @@ impl Catalog {
                     } else {
                         project.description.clone()
                     };
+                    let caption = if self.server.as_ref().is_some_and(|s| s.kind == "mod") {
+                        let side = match (text(hit, "clientSide"), text(hit, "serverSide")) {
+                            ("required", _) => "Client required",
+                            ("optional", _) => "Client & server",
+                            ("unsupported", _) => "Server only",
+                            _ => "Server",
+                        };
+                        format!("{side} · {caption}")
+                    } else {
+                        caption
+                    };
                     let action = self.project_action(&project, false, cx);
                     self.project_row(index, &project, caption, action, cx)
                 },

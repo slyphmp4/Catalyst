@@ -40,14 +40,11 @@ pub(super) fn walk(root: &Path) -> walkdir::IntoIter {
 }
 
 pub(super) fn traversable(entry: &DirEntry) -> bool {
-    if entry.file_type().is_symlink() {
-        return false;
-    }
     #[cfg(windows)]
     if fs::symlink_metadata(entry.path()).is_ok_and(|metadata| is_link(&metadata)) {
         return false;
     }
-    true
+    !entry.file_type().is_symlink()
 }
 
 pub(super) fn disk_usage(root: &Path) -> u64 {

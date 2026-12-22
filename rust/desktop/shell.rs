@@ -279,6 +279,18 @@ impl Desktop {
                                     cx.listener(move |this, _, w, cx| this.navigate(page, w, cx)),
                                 )
                         }),
+                    )
+                    .child(
+                        Button::new("commands")
+                            .ghost()
+                            .rounded_full()
+                            .compact()
+                            .h(px(38.))
+                            .px_3()
+                            .icon(gpui_kit::component::IconName::Search)
+                            .accessibility_label("Command palette")
+                            .tooltip("Commands (Ctrl+K)")
+                            .on_click(cx.listener(|this, _, w, cx| this.open_commands(w, cx))),
                     ),
             )
     }

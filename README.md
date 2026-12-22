@@ -19,7 +19,7 @@ Create, run, and manage Minecraft servers from one Windows desktop app.
 
 Run `Catalyst-Setup-<version>.exe` from [GitHub Releases](https://github.com/slyphmp4/Catalyst/releases/latest). Automatic updates are enabled by default and install only while Catalyst is closed. To check now, open **Settings → About → Check for updates**.
 
-Upgrading from Electron? Close the old app first. Catalyst reads its existing servers, backups, and settings in place from `%APPDATA%\Catalyst` and still supports server export ZIPs.
+Upgrading from Catalyst 1.x? Close the old app first. Catalyst reads its existing servers, backups, and settings in place from `%APPDATA%\Catalyst` and still supports server export ZIPs.
 
 ## Development
 

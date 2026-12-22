@@ -19,7 +19,7 @@ impl Catalog {
         let Some(server) = &self.server else {
             return false;
         };
-        let args = json!([server.id, payload]);
+        let args = json!([server.id, payload, server.kind]);
         self.feedback = None;
         self.changing = Some((change, project.id.clone()));
         run(

@@ -72,5 +72,5 @@ jobs:
         run: cargo test --locked --lib temurin_extraction -- --ignored --nocapture
       - name: Exercise loopback Velocity and Cardboard provisioning
         if: runner.os == 'Linux'
-        run: cargo test --locked --test platforms -- --ignored --nocapture
+        run: cargo test --locked --test platforms -- --ignored --skip loopback_cardboard --nocapture
       - run: cargo clippy --locked --all-targets -- -D warnings

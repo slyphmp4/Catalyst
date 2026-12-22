@@ -64,7 +64,7 @@ use walkdir::WalkDir;
 const JAVA: &str = if cfg!(windows) { "java.exe" } else { "java" };
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) fn required(mc_version: &str, plugin_server: bool) -> u32 {
+pub(crate) fn required(mc_version: &str, plugin_server: bool) -> u32 {
     static VERSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?").unwrap());
     let Some(parts) = VERSION.captures(mc_version) else {

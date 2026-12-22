@@ -318,15 +318,25 @@ pub fn describe(record: &mut Value) {
 fn fetch(app: &App, path: &Path, v: &Value, id: &str) -> Result<Vec<Value>> {
     let file = &v["file"];
     if let Some(hash) = file["sha256"].as_str() {
-        let response = app
-            .http
-            .get(
-                file["url"]
-                    .as_str()
-                    .context("Missing Cardboard download URL")?,
-            )
-            .send()?
-            .error_for_status()?;
+        let url = file["url"]
+            .as_str()
+            .context("Missing Cardboard download URL")?;
+        let mut retries = 0;
+        let response = loop {
+            match app.http.get(url).send().and_then(|r| r.error_for_status()) {
+                Ok(response) => break response,
+                Err(e)
+                    if retries < 2
+                        && (e.is_timeout()
+                            || e.is_connect()
+                            || e.status().is_some_and(|s| s.is_server_error())) =>
+                {
+                    retries += 1;
+                    std::thread::sleep(Duration::from_secs(retries));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
         util::limited_download(response, path, 128 * 1024 * 1024, |_, _| {})?;
         ensure!(
             file["size"] == fs::metadata(path)?.len(),

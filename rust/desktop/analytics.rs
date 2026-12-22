@@ -482,5 +482,7 @@ impl Render for Analytics {
 
 fn supports_analytics(server: &Value) -> bool {
     let framework = text(server, "framework");
-    framework.eq_ignore_ascii_case("paper") || framework.eq_ignore_ascii_case("purpur")
+    framework.eq_ignore_ascii_case("paper")
+        || framework.eq_ignore_ascii_case("purpur")
+        || framework.eq_ignore_ascii_case("cardboard")
 }

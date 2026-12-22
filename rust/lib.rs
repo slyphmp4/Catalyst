@@ -257,6 +257,7 @@ impl App {
             | "getModrinthProject"
             | "listModrinthVersions"
             | "listModrinthInstalls"
+            | "previewModrinthInstall"
             | "installModrinthProject"
             | "updateModrinthInstall"
             | "removeModrinthInstall" => modrinth::call(self, action, args),

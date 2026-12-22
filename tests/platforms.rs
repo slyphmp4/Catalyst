@@ -183,3 +183,133 @@ compression-level = -1
     assert!(app.server("backend")?["proxyLink"].is_null());
     Ok(())
 }
+
+#[test]
+#[ignore = "Explicit EULA consent needed for local server startup"]
+fn loopback_cardboard() -> Result<()> {
+    ensure!(
+        std::env::var("CATALYST_CARDBOARD_LIVE_TEST").as_deref() == Ok("1"),
+        "Opt in only after accepting the Minecraft EULA"
+    );
+    let dir = tempfile::tempdir()?;
+    let app = App::new(dir.path())?;
+    let data=success(app.call("createServer",&json!([{"name":"Private test","framework":"Cardboard","version":"26.4","ramMB":2048,"useNgrok":false,"enableAnalytics":true}]))?)?;
+    let id = data["server"]["id"].as_str().unwrap();
+    let root = app.server_path(id)?;
+    let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = socket.local_addr()?.port();
+    fs::write(
+        root.join("server.properties"),
+        format!(
+            "server-ip=127.0.0.1\nserver-port={port}\nonline-mode=true\nenable-rcon=false\nview-distance=3\nsimulation-distance=3\nlevel-type=minecraft:flat\n"
+        ),
+    )?;
+    drop(socket);
+    app.call("acceptEula", &json!([id]))?;
+    let result = (|| -> Result<()> {
+        for action in ["startServer", "restartServer"] {
+            success(app.call(action, &json!([id]))?)?;
+            let deadline = Instant::now() + Duration::from_secs(200);
+            loop {
+                std::thread::sleep(Duration::from_millis(450));
+                let status = app.server(id)?["status"].clone();
+                if status == "Online" {
+                    break;
+                }
+                ensure!(
+                    status != "Offline" && Instant::now() < deadline,
+                    "Server failed to start"
+                );
+            }
+            std::thread::sleep(Duration::from_secs(12));
+            eprintln!(
+                "{action} stats {}",
+                app.call("getServerStats", &json!([id]))?
+            );
+            ensure!(
+                app.server(id)?["status"] == "Online",
+                "Exited after startup"
+            );
+        }
+        Ok(())
+    })();
+    app.shutdown();
+    if result.is_err() {
+        let logs = app.call("getServerLogs", &json!([id]))?;
+        for entry in logs.as_array().unwrap().iter() {
+            if let Some(line) = entry["text"].as_str()
+                && !line.contains("JAVA_TOOL_OPTIONS")
+                && !line.starts_with('\t')
+            {
+                eprintln!("{line}");
+            }
+        }
+    }
+    result?;
+    ensure!(app.server(id)?["status"] == "Offline", "Shutdown failed");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Downloads real mods and plugins to a temporary server without running them"]
+fn hybrid_catalogs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = App::new(dir.path())?;
+    let data = success(app.call(
+        "createServer",
+        &json!([{"name":"Hybrid catalogs","framework":"Cardboard","version":"26.2","ramMB":2048}]),
+    )?)?;
+    let id = data["server"]["id"].as_str().unwrap();
+    let root = app.server_path(id)?;
+    let choices = [
+        ("mod", "fabric", "gvQqBUqZ", "lithium"),
+        ("plugin", "cardboard", "Vebnzrzj", "luckperms"),
+    ];
+    let mut files = vec![];
+    for (kind, loader, project, query) in choices {
+        let hits = app.call(
+            "searchModrinth",
+            &json!([{"projectType":kind,"loader":loader,"gameVersion":"26.2","query":query}]),
+        )?;
+        ensure!(
+            hits["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["projectId"] == project),
+            "Missing {query} in search"
+        );
+        let builds = app.call("listModrinthVersions", &json!([project, loader, "26.2"]))?;
+        let mut request =
+            json!({"projectType":kind,"projectId":project,"versionId":builds[0]["id"]});
+        ensure!(request["versionId"].is_string(), "No build for {query}");
+        let preview = success(app.call("previewModrinthInstall", &json!([id, request]))?)?;
+        ensure!(
+            preview["token"].is_string() && preview["files"].as_array().unwrap().len() == 1,
+            "Unexpected plan {preview}"
+        );
+        let path = root
+            .join(format!("{kind}s"))
+            .join(preview["files"][0]["fileName"].as_str().unwrap());
+        ensure!(!path.exists(), "Preview wrote a file");
+        request["token"] = preview["token"].clone();
+        success(app.call("installModrinthProject", &json!([id, request]))?)?;
+        ensure!(path.is_file(), "Missing installed file");
+        eprintln!("Verified {}", path.file_name().unwrap().to_string_lossy());
+        files.push(path);
+    }
+    let backup = success(app.call("createBackup", &json!([id, "Catalog test"]))?)?;
+    for (kind, _, project, _) in choices {
+        success(app.call("removeModrinthInstall", &json!([id, project, kind]))?)?;
+    }
+    assert!(files.iter().all(|p| !p.exists()));
+    success(app.call("restoreBackup", &json!([id, backup["backup"]["filename"]]))?)?;
+    assert!(files.iter().all(|p| p.is_file()));
+    for (kind, _, project, _) in choices {
+        assert_eq!(
+            app.call("listModrinthInstalls", &json!([id, kind]))?[0]["projectId"],
+            project
+        );
+    }
+    Ok(())
+}

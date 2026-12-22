@@ -1,6 +1,9 @@
+mod validation;
+use crate::transaction;
 use crate::{App, util};
+use anyhow::ensure;
 use anyhow::{Context, Result, bail};
-use reqwest::{StatusCode, Url};
+use reqwest::Url;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use sha2::Sha512;
@@ -14,7 +17,7 @@ use std::{
 };
 
 const API: &str = "https://api.modrinth.com/v2/";
-const UA: &str = "Catalyst/1.0 (Modrinth API)";
+const UA: &str = "Catalyst/2.0 (Modrinth API)";
 const TTL: Duration = Duration::from_secs(300);
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 type Responses = HashMap<Url, (Instant, Arc<Value>)>;
@@ -68,12 +71,23 @@ fn mapped(value: &Value, fields: &[(&str, &str)]) -> Value {
 }
 
 fn facets(kind: &str, loader: Option<&str>, game_version: Option<&str>) -> Value {
-    let mut groups = vec![vec![format!("project_type:{kind}")]];
+    let mut groups = vec![
+        vec![format!("project_type:{kind}")],
+        vec![
+            "server_side:optional".to_owned(),
+            "server_side:required".to_owned(),
+        ],
+    ];
     if let Some(version) = game_version {
         groups.push(vec![format!("versions:{version}")]);
     }
     if let Some(loader) = loader {
-        groups.push(vec![format!("categories:{loader}")]);
+        groups.push(
+            validation::loaders(loader)
+                .into_iter()
+                .map(|name| format!("categories:{name}"))
+                .collect(),
+        );
     }
     json!(groups)
 }
@@ -94,55 +108,40 @@ fn search(app: &App, params: &Value) -> Result<Value> {
     let sort = text(params, "sort").unwrap_or("relevance");
     let loader = text(params, "loader");
     let game_version = text(params, "gameVersion");
-    let mut filters = vec![(loader, game_version)];
-    if loader.is_some() {
-        filters.push((None, game_version));
-    }
-    if game_version.is_some() {
-        filters.push((None, None));
-    }
-    let mut filters = filters.into_iter().peekable();
     let mut url = endpoint(&["search"])?;
     url.query_pairs_mut()
         .append_pair("query", text(params, "query").unwrap_or(""))
         .append_pair("limit", &limit.to_string())
         .append_pair("offset", &offset.to_string())
         .append_pair("index", sort);
-    while let Some((loader, game_version)) = filters.next() {
-        let mut request = url.clone();
-        request
-            .query_pairs_mut()
-            .append_pair("facets", &facets(kind, loader, game_version).to_string());
-        let response = get(app, &request)?;
-        if response.status() == StatusCode::BAD_REQUEST && filters.peek().is_some() {
-            continue;
-        }
-        let data: Value = response.error_for_status()?.json()?;
-        let hits: Vec<_> = array(&data["hits"])?
-            .iter()
-            .map(|hit| {
-                mapped(
-                    hit,
-                    &[
-                        ("project_id", "projectId"),
-                        ("slug", "slug"),
-                        ("title", "title"),
-                        ("description", "description"),
-                        ("icon_url", "iconUrl"),
-                        ("categories", "categories"),
-                        ("client_side", "clientSide"),
-                        ("server_side", "serverSide"),
-                        ("downloads", "downloads"),
-                        ("follows", "follows"),
-                        ("author", "author"),
-                        ("date_modified", "dateModified"),
-                    ],
-                )
-            })
-            .collect();
-        return Ok(json!({"hits": hits, "totalHits": data["total_hits"]}));
-    }
-    unreachable!("at least one search is attempted")
+    url.query_pairs_mut()
+        .append_pair("facets", &facets(kind, loader, game_version).to_string());
+    let response = get(app, &url)?;
+    let data: Value = response.error_for_status()?.json()?;
+    let hits: Vec<_> = array(&data["hits"])?
+        .iter()
+        .filter(|hit| hit["server_side"] != "unsupported")
+        .map(|hit| {
+            mapped(
+                hit,
+                &[
+                    ("project_id", "projectId"),
+                    ("slug", "slug"),
+                    ("title", "title"),
+                    ("description", "description"),
+                    ("icon_url", "iconUrl"),
+                    ("categories", "categories"),
+                    ("client_side", "clientSide"),
+                    ("server_side", "serverSide"),
+                    ("downloads", "downloads"),
+                    ("follows", "follows"),
+                    ("author", "author"),
+                    ("date_modified", "dateModified"),
+                ],
+            )
+        })
+        .collect();
+    Ok(json!({"hits": hits, "totalHits": data["total_hits"]}))
 }
 
 fn details(app: &App, id: &str) -> Result<Value> {
@@ -197,7 +196,7 @@ fn versions(
     let mut url = endpoint(&["project", id, "version"])?;
     if let Some(loader) = loader {
         url.query_pairs_mut()
-            .append_pair("loaders", &json!([loader]).to_string());
+            .append_pair("loaders", &json!(validation::loaders(loader)).to_string());
     }
     if let Some(version) = game_version {
         url.query_pairs_mut()
@@ -212,69 +211,46 @@ fn published(v: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
     chrono::DateTime::parse_from_rfc3339(v["date_published"].as_str()?).ok()
 }
 
-fn version_filters<'a>(
-    loader: Option<&'a str>,
-    version: Option<&'a str>,
-) -> Vec<(Option<&'a str>, Option<&'a str>)> {
-    let mut filters = vec![(loader, version)];
-    if loader.is_some() && version.is_some() {
-        filters.extend([(loader, None), (None, version)]);
-    }
-    if loader.is_some() || version.is_some() {
-        filters.push((None, None));
-    }
-    filters
-}
-
-fn primary(version: &Value) -> Option<&Value> {
-    let files = version["files"].as_array()?;
-    files
-        .iter()
-        .find(|f| f["primary"].as_bool() == Some(true))
-        .or(files.first())
-}
-
 fn list_versions(app: &App, id: &str, loader: Option<&str>, game: Option<&str>) -> Result<Value> {
-    for (loader, game) in version_filters(loader, game) {
-        let data = versions(app, id, loader, game)?;
-        let mut versions: Vec<_> = array(&data)?.iter().collect();
-        if versions.is_empty() {
-            continue;
-        }
-        versions.sort_by_cached_key(|v| std::cmp::Reverse(published(v)));
-        return Ok(Value::Array(
-            versions
-                .into_iter()
-                .map(|v| {
-                    let mut item = mapped(
-                        v,
-                        &[
-                            ("id", "id"),
-                            ("name", "name"),
-                            ("version_number", "versionNumber"),
-                            ("version_type", "versionType"),
-                            ("date_published", "datePublished"),
-                        ],
-                    );
-                    for (from, to) in [("loaders", "loaders"), ("game_versions", "gameVersions")] {
-                        item[to] = v[from]
-                            .as_array()
-                            .map_or_else(|| json!([]), |values| json!(values));
-                    }
-                    let file = primary(v);
-                    item["fileName"] = json!(
-                        file.and_then(|f| text(f, "filename"))
-                            .unwrap_or("No primary file")
-                    );
-                    if let Some(size) = file.and_then(|f| f.get("size")) {
-                        item["fileSize"] = size.clone();
-                    }
-                    item
-                })
-                .collect(),
-        ));
-    }
-    Ok(json!([]))
+    let data = versions(app, id, loader, game)?;
+    let mut versions: Vec<_> = array(&data)?
+        .iter()
+        .filter(|v| {
+            validation::eligible(v, loader, game) && validation::artifact(v, loader).is_some()
+        })
+        .collect();
+    versions.sort_by_cached_key(|v| std::cmp::Reverse(published(v)));
+    Ok(Value::Array(
+        versions
+            .into_iter()
+            .map(|v| {
+                let mut item = mapped(
+                    v,
+                    &[
+                        ("id", "id"),
+                        ("name", "name"),
+                        ("version_number", "versionNumber"),
+                        ("version_type", "versionType"),
+                        ("date_published", "datePublished"),
+                    ],
+                );
+                for (from, to) in [("loaders", "loaders"), ("game_versions", "gameVersions")] {
+                    item[to] = v[from]
+                        .as_array()
+                        .map_or_else(|| json!([]), |values| json!(values));
+                }
+                let file = validation::artifact(v, loader);
+                item["fileName"] = json!(
+                    file.and_then(|f| text(f, "filename"))
+                        .unwrap_or("No primary file")
+                );
+                if let Some(size) = file.and_then(|f| f.get("size")) {
+                    item["fileSize"] = size.clone();
+                }
+                item
+            })
+            .collect(),
+    ))
 }
 
 fn find_version(
@@ -284,21 +260,19 @@ fn find_version(
     loader: Option<&str>,
     game: Option<&str>,
 ) -> Result<Value> {
-    if let Some(explicit) = explicit {
-        let data = versions(app, id, None, None)?;
-        return array(&data)?
-            .iter()
-            .find(|v| text(v, "id") == Some(explicit))
-            .cloned()
-            .context("Selected version was not found on Modrinth");
-    }
+    ensure!(validation::valid_id(id), "Invalid Modrinth project");
     let data = versions(app, id, loader, game)?;
     array(&data)?
         .iter()
-        .rev()
-        .max_by_key(|v| published(v))
+        .filter(|v| {
+            v["project_id"] == id
+                && explicit.is_none_or(|pin| v["id"] == pin)
+                && validation::eligible(v, loader, game)
+                && validation::artifact(v, loader).is_some()
+        })
+        .max_by_key(|v| (v["version_type"] == "release", published(v)))
         .cloned()
-        .context("No compatible versions found")
+        .context("No compatible build for this Minecraft version and loader")
 }
 
 fn folder(kind: &str) -> Result<&'static str> {
@@ -311,7 +285,8 @@ fn folder(kind: &str) -> Result<&'static str> {
 
 fn filename(raw: &str) -> Result<&str> {
     let name = raw.trim();
-    if name.is_empty()
+    if !name.to_ascii_lowercase().ends_with(".jar")
+        || !util::file_name_is_safe(name)
         || matches!(name, "." | "..")
         || name.len() > 255
         || name.contains(['/', '\\'])
@@ -335,11 +310,34 @@ fn entry_path(server: &Path, entry: &Value) -> Result<PathBuf> {
 
 pub(crate) fn manifest(server: &Path) -> Result<(PathBuf, Vec<Value>)> {
     let path = util::safe_path(server, ".catalyst/modrinth.json")?;
-    let entries = match fs::File::open(&path) {
-        Ok(file) => serde_json::from_reader(file).context("Invalid Modrinth install manifest")?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => return Err(err.into()),
+    let entries: Vec<Value> = if path.try_exists()? {
+        serde_json::from_slice(&transaction::bytes(&path, 8 * 1024 * 1024)?)
+            .context("Invalid Modrinth install manifest")?
+    } else {
+        Vec::new()
     };
+    let mut identities = HashSet::new();
+    let mut paths = HashSet::new();
+    for e in &entries {
+        let file = entry_path(server, e)?;
+        let key = file.to_string_lossy().to_lowercase();
+        ensure!(
+            validation::valid_id(project_id(e)?)
+                && text(e, "versionId").is_some_and(validation::valid_id)
+                && identities.insert((text(e, "projectType"), project_id(e)?))
+                && paths.insert(key),
+            "Invalid or duplicate install entry"
+        );
+        ensure!(
+            !matches!(
+                text(e, "fileName"),
+                Some("catalyst-cardboard.jar" | "catalyst-fabric-api.jar" | "catalyst-icommon.jar")
+            ),
+            "Cannot manage system components in Modrinth"
+        );
+        validation::references(e, "requires")?;
+        validation::references(e, "incompatible")?;
+    }
     Ok((path, entries))
 }
 
@@ -404,18 +402,24 @@ pub(crate) fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
 struct Changes<'a> {
     app: &'a App,
     server: &'a Path,
-    staging: tempfile::TempDir,
+    staging: transaction::Batch,
+    state: Value,
+    plan: Vec<Value>,
+    edges: usize,
     entries: Vec<Value>,
     files: Vec<(PathBuf, Option<PathBuf>)>,
     visiting: HashSet<String>,
 }
 
 impl<'a> Changes<'a> {
-    fn new(app: &'a App, server: &'a Path, entries: Vec<Value>) -> Result<Self> {
+    fn new(app: &'a App, server: &'a Path, entries: Vec<Value>, state: Value) -> Result<Self> {
         Ok(Self {
             app,
             server,
-            staging: tempfile::tempdir_in(server)?,
+            staging: transaction::Batch::new(transaction::marker(server)?)?,
+            state,
+            plan: vec![],
+            edges: 0,
             entries,
             files: Vec::new(),
             visiting: HashSet::new(),
@@ -427,51 +431,84 @@ impl<'a> Changes<'a> {
         if !self.visiting.insert(id.to_owned()) {
             bail!("Circular Modrinth dependency detected for {id}");
         }
-        for dependency in version["dependencies"].as_array().into_iter().flatten() {
-            if text(dependency, "dependency_type") != Some("required") {
-                continue;
-            }
-            let Some(dep_id) = text(dependency, "project_id") else {
-                continue;
+        ensure!(
+            self.visiting.len() <= 32 && self.plan.len() < 128,
+            "Modrinth dependency graph limit exceeded"
+        );
+        let kind = text(request, "projectType").context("Missing content type")?;
+        let loader = text(request, "loader");
+        let game = text(request, "gameVersion");
+        ensure!(
+            !validation::managed(id, &self.state),
+            "System component managed by Cardboard settings"
+        );
+        let meta = details(self.app, id)?;
+        ensure!(
+            meta["serverSide"] != "unsupported",
+            "Client-only content cannot be installed on a server"
+        );
+        let mut refs = json!({"requires":[],"incompatible":[]});
+        for dep in version["dependencies"].as_array().into_iter().flatten() {
+            self.edges += 1;
+            ensure!(self.edges <= 1024, "Too many dependencies");
+            let key = match text(dep, "dependency_type") {
+                Some("required") => "requires",
+                Some("incompatible") => "incompatible",
+                _ => continue,
             };
-            if self.entries.iter().any(|entry| {
-                text(entry, "projectId") == Some(dep_id)
-                    && entry_path(self.server, entry).is_ok_and(|path| {
-                        path.is_file()
-                            || self
-                                .files
-                                .iter()
-                                .any(|(target, stage)| *target == path && stage.is_some())
-                    })
-            }) {
+            let pin = text(dep, "version_id");
+            ensure!(
+                pin.is_none_or(validation::valid_id),
+                "Invalid dependency version"
+            );
+            let exact = if let Some(pin) = pin {
+                Some(cached(self.app, endpoint(&["version", pin])?)?)
+            } else {
+                None
+            };
+            let dep_id = text(dep, "project_id")
+                .or_else(|| text(exact.as_deref()?, "project_id"))
+                .context("Missing dependency ID")?;
+            ensure!(
+                validation::valid_id(dep_id)
+                    && exact
+                        .as_ref()
+                        .is_none_or(|v| v["id"] == pin.unwrap() && v["project_id"] == dep_id),
+                "Incorrect dependency metadata"
+            );
+            refs[key]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"projectId":dep_id,"versionId":pin}));
+            if key == "incompatible" || validation::managed(dep_id, &self.state) {
                 continue;
             }
-            let dep_version = find_version(
-                self.app,
-                dep_id,
-                text(dependency, "version_id"),
-                text(request, "loader"),
-                text(request, "gameVersion"),
-            )?;
-            let mut dep_request = mapped(
-                request,
-                &[
-                    ("projectType", "projectType"),
-                    ("loader", "loader"),
-                    ("gameVersion", "gameVersion"),
-                ],
-            );
-            dep_request["projectId"] = json!(dep_id);
-            if let Ok(project) = details(self.app, dep_id) {
-                for key in ["title", "slug", "iconUrl"] {
-                    if let Some(value) = project.get(key) {
-                        dep_request[key] = value.clone();
-                    }
+            if let Some(entry) = self
+                .entries
+                .iter()
+                .find(|e| e["projectId"] == dep_id && e["projectType"] == kind)
+            {
+                let path = entry_path(self.server, entry)?;
+                if path.is_file()
+                    || self
+                        .files
+                        .iter()
+                        .any(|(target, stage)| *target == path && stage.is_some())
+                {
+                    ensure!(
+                        pin.is_none_or(|p| entry["versionId"] == p),
+                        "Incompatible installed dependency {dep_id}"
+                    );
+                    continue;
                 }
             }
+            let dep_version = find_version(self.app, dep_id, pin, loader, game)?;
+            let dep_request =
+                json!({"projectId":dep_id,"projectType":kind,"loader":loader,"gameVersion":game});
             self.stage(&dep_request, &dep_version)?;
         }
-        let file = primary(version).context("No downloadable file available")?;
+        let file = validation::artifact(version, loader)
+            .context("No unambiguous JAR for this platform")?;
         let name = filename(text(file, "filename").context("Missing Modrinth filename")?)?;
         let target = file_path(
             self.server,
@@ -479,7 +516,7 @@ impl<'a> Changes<'a> {
             name,
         )?;
         for entry in &self.entries {
-            if text(entry, "projectId") != Some(id)
+            if (text(entry, "projectId") != Some(id) || entry["projectType"] != kind)
                 && entry_path(self.server, entry).is_ok_and(|path| same_path(&path, &target))
             {
                 bail!("Another tracked project already uses {name}");
@@ -488,7 +525,20 @@ impl<'a> Changes<'a> {
         let index = self
             .entries
             .iter()
-            .position(|entry| text(entry, "projectId") == Some(id));
+            .position(|entry| text(entry, "projectId") == Some(id) && entry["projectType"] == kind);
+        ensure!(
+            !matches!(
+                name.to_lowercase().as_str(),
+                "catalyst-cardboard.jar" | "catalyst-fabric-api.jar" | "catalyst-icommon.jar"
+            ),
+            "Reserved file name"
+        );
+        ensure!(
+            !target.try_exists()?
+                || index.is_some_and(|i| entry_path(self.server, &self.entries[i])
+                    .is_ok_and(|p| same_path(&p, &target))),
+            "An unmanaged file already uses {name}"
+        );
         if let Some(i) = index {
             let old = entry_path(self.server, &self.entries[i])?;
             if !same_path(&old, &target) {
@@ -497,9 +547,10 @@ impl<'a> Changes<'a> {
         }
         let staged = self
             .staging
-            .path()
+            .dir()
             .join(format!("download-{}", self.files.len()));
         download(self.app, file, &staged)?;
+        self.plan.push(json!({"projectId":id,"versionId":version["id"],"name":meta["title"],"fileName":name,"hash":file["hashes"],"size":file["size"]}));
         self.files.push((target, Some(staged)));
         let mut entry = mapped(
             request,
@@ -514,7 +565,12 @@ impl<'a> Changes<'a> {
         );
         entry["versionId"] = json!(text(version, "id").context("Missing Modrinth version ID")?);
         entry["fileName"] = json!(name);
-        entry["title"] = json!(text(request, "title").unwrap_or(id));
+        for key in ["title", "slug", "iconUrl"] {
+            entry[key] = meta[key].clone();
+        }
+        for key in ["requires", "incompatible"] {
+            entry[key] = refs[key].take();
+        }
         entry["installedAt"] = json!(util::now());
         if let Some(index) = index {
             self.entries[index] = entry.clone();
@@ -525,54 +581,33 @@ impl<'a> Changes<'a> {
         Ok(entry)
     }
 
-    fn commit(self, manifest: &Path) -> Result<()> {
-        let mut applied = Vec::new();
-        let result: Result<()> = (|| {
-            for (i, (target, staged)) in self.files.iter().enumerate() {
-                let backup = self.staging.path().join(format!("backup-{i}"));
-                let saved = match fs::symlink_metadata(target) {
-                    Ok(meta) if meta.is_file() => {
-                        fs::rename(target, &backup)?;
-                        Some(backup)
-                    }
-                    Ok(_) => bail!(
-                        "Modrinth destination is not a regular file: {}",
-                        target.display()
-                    ),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-                    Err(err) => return Err(err.into()),
-                };
-                applied.push((target, saved, false));
-                if let Some(staged) = staged {
-                    fs::create_dir_all(target.parent().context("Missing install directory")?)?;
-                    fs::rename(staged, target)?;
-                    applied.last_mut().unwrap().2 = true;
-                }
+    fn validate(&self, record: &Value, kind: &str) -> Result<Vec<String>> {
+        let systems = self.state["systems"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut active = vec![];
+        for entry in &self.entries {
+            let path = entry_path(self.server, entry)?;
+            if path.is_file()
+                || self
+                    .files
+                    .iter()
+                    .any(|(target, stage)| *target == path && stage.is_some())
+            {
+                active.push(entry.clone());
             }
-            util::write_json(manifest, &json!(self.entries))
-        })();
-        if let Err(error) = result {
-            let mut rollback_error = None;
-            for (target, saved, installed) in applied.into_iter().rev() {
-                let rollback: io::Result<()> = match saved {
-                    Some(saved) => fs::rename(saved, target),
-                    None if installed => fs::remove_file(target),
-                    None => Ok(()),
-                };
-                if let Err(rollback) = rollback {
-                    rollback_error.get_or_insert(rollback);
-                }
-            }
-            if let Some(rollback) = rollback_error {
-                let backup = self.staging.keep();
-                bail!(
-                    "{error:#}; rollback failed: {rollback}. Recovery files: {}",
-                    backup.display()
-                );
-            }
-            return Err(error);
         }
-        Ok(())
+        validation::constraints(&active, systems)?;
+        validation::check(self.server, record, kind, &self.state, &self.files)
+    }
+    fn commit(mut self, manifest: PathBuf) -> Result<()> {
+        for (file, next) in self.files {
+            self.staging.file(file, next)?;
+        }
+        self.staging
+            .put(manifest, serde_json::to_vec_pretty(&self.entries)?)?;
+        self.staging.commit(|| Ok(()))
     }
 }
 
@@ -583,71 +618,101 @@ fn same_path(a: &Path, b: &Path) -> bool {
                 .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-fn install(app: &App, server: &Path, request: &Value, update: bool) -> Result<Value> {
+fn install(
+    app: &App,
+    server: &Path,
+    record: &Value,
+    request: &Value,
+    action: &str,
+) -> Result<Value> {
     let id = project_id(request)?;
     let (path, entries) = manifest(server)?;
-    let mut request = request.clone();
-    if update {
-        let existing = entries
-            .iter()
-            .find(|entry| text(entry, "projectId") == Some(id))
-            .context("Not installed")?;
-        for key in ["projectType", "title", "slug", "iconUrl"] {
-            request[key] = existing[key].clone();
-        }
-        for key in ["loader", "gameVersion"] {
-            if request[key].is_null() {
-                request[key] = existing[key].clone();
-            }
-        }
-        let version = find_version(
-            app,
-            id,
-            None,
-            text(&request, "loader"),
-            text(&request, "gameVersion"),
-        )?;
-        if text(&version, "id") == text(existing, "versionId")
-            && entry_path(server, existing)?.is_file()
-        {
-            return Ok(json!({"success": true, "updated": false, "entry": existing}));
-        }
-        let mut changes = Changes::new(app, server, entries)?;
-        let entry = changes.stage(&request, &version)?;
-        changes.commit(&path)?;
-        return Ok(json!({"success": true, "updated": true, "entry": entry}));
+    let update = action == "updateModrinthInstall";
+    let existing = entries.iter().find(|e| {
+        e["projectId"] == id
+            && (request["projectType"].is_null() || e["projectType"] == request["projectType"])
+    });
+    let kind = if update {
+        text(existing.context("Not installed")?, "projectType")
+    } else {
+        text(request, "projectType")
     }
+    .context("Unknown content type")?;
+    let (loader, game) = validation::target(
+        record,
+        kind,
+        text(record, "version").context("Invalid Minecraft version")?,
+    )?;
     let version = find_version(
         app,
         id,
-        text(&request, "versionId"),
-        text(&request, "loader"),
-        text(&request, "gameVersion"),
+        if update {
+            None
+        } else {
+            text(request, "versionId")
+        },
+        Some(loader),
+        game,
     )?;
-    let mut changes = Changes::new(app, server, entries)?;
-    let entry = changes.stage(&request, &version)?;
-    changes.commit(&path)?;
-    Ok(json!({"success": true, "entry": entry}))
+    if let Some(existing) = existing
+        && entry_path(server, existing)?.is_file()
+    {
+        ensure!(update, "Project already installed");
+        if version["id"] == existing["versionId"] {
+            return Ok(json!({"success":true,"updated":false,"entry":existing}));
+        }
+    }
+    let payload = json!({"projectId":id,"projectType":kind,"loader":loader,"gameVersion":game});
+    let state = validation::systems(server, record)?;
+    let mut changes = Changes::new(app, server, entries.clone(), state)?;
+    let entry = changes.stage(&payload, &version)?;
+    let warnings = changes.validate(record, kind)?;
+    let mut plan = json!({"files":changes.plan,"warnings":warnings});
+    let key = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&json!([
+        plan,
+        entries,
+        changes.state
+    ]))?));
+    if action == "previewModrinthInstall" {
+        plan["success"] = json!(true);
+        plan["token"] = json!(key);
+        return Ok(plan);
+    }
+    ensure!(
+        request["token"].is_null() || request["token"] == key,
+        "Installation changed. Review the build again."
+    );
+    changes.commit(path)?;
+    Ok(json!({"success":true,"updated":update,"entry":entry,"warnings":warnings}))
 }
 
-fn remove(app: &App, server: &Path, id: &str) -> Result<Value> {
+fn remove(app: &App, server: &Path, record: &Value, id: &str, kind: Option<&str>) -> Result<Value> {
     let (path, mut entries) = manifest(server)?;
-    let Some(index) = entries
+    let indices: Vec<_> = entries
         .iter()
-        .position(|entry| text(entry, "projectId") == Some(id))
-    else {
-        return Ok(json!({"success": true}));
-    };
-    let target = entry_path(server, &entries.remove(index))?;
-    let shared = entries
-        .iter()
-        .any(|entry| entry_path(server, entry).is_ok_and(|p| same_path(&p, &target)));
-    let mut changes = Changes::new(app, server, entries)?;
-    if !shared {
-        changes.files.push((target, None));
+        .enumerate()
+        .filter(|(_, e)| e["projectId"] == id && kind.is_none_or(|k| e["projectType"] == k))
+        .map(|(i, _)| i)
+        .collect();
+    if indices.is_empty() {
+        return Ok(json!({"success":true}));
     }
-    changes.commit(&path)?;
-    Ok(json!({"success": true}))
+    ensure!(indices.len() == 1, "Select the content type to remove");
+    let removed = entries.remove(indices[0]);
+    let target = entry_path(server, &removed)?;
+    let state = validation::systems(server, record)?;
+    ensure!(
+        !validation::managed(id, &state),
+        "Protected Cardboard component"
+    );
+    let mut changes = Changes::new(app, server, entries, state)?;
+    changes.files.push((target, None));
+    changes.validate(
+        record,
+        text(&removed, "projectType").context("Missing content type")?,
+    )?;
+    changes.commit(path)?;
+    Ok(json!({"success":true}))
 }
 
 pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
@@ -674,19 +739,25 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
             });
             Ok(Value::Array(entries))
         }
-        "installModrinthProject" | "updateModrinthInstall" | "removeModrinthInstall" => {
+        "previewModrinthInstall"
+        | "installModrinthProject"
+        | "updateModrinthInstall"
+        | "removeModrinthInstall" => {
             let _guard = INSTALL_LOCK.lock().unwrap();
             let update = action == "updateModrinthInstall";
             let result = (|| {
-                let server = app.server_path(util::arg(args, 0)?)?;
+                let id = util::arg(args, 0)?;
+                let _operation = transaction::offline(app, id)?;
+                let server = app.server_path(id)?;
+                let record = app.server(id)?;
                 if action == "removeModrinthInstall" {
-                    remove(app, &server, util::arg(args, 1)?)
+                    remove(app, &server, &record, util::arg(args, 1)?, args[2].as_str())
                 } else {
-                    install(app, &server, &args[1], update)
+                    install(app, &server, &record, &args[1], action)
                 }
             })();
             Ok(result.unwrap_or_else(|error| {
-                let mut value = json!({"success": false, "error": error.to_string()});
+                let mut value = json!({"success": false, "error": format!("{error:#}")});
                 if update {
                     value["updated"] = json!(false);
                 }
@@ -707,18 +778,10 @@ mod tests {
             facets("plugin", Some("paper"), Some("1.21")),
             json!([
                 ["project_type:plugin"],
+                ["server_side:optional", "server_side:required"],
                 ["versions:1.21"],
-                ["categories:paper"]
+                ["categories:paper", "categories:spigot", "categories:bukkit"]
             ])
-        );
-        assert_eq!(
-            version_filters(Some("paper"), Some("1.21")),
-            vec![
-                (Some("paper"), Some("1.21")),
-                (Some("paper"), None),
-                (None, Some("1.21")),
-                (None, None),
-            ]
         );
     }
 

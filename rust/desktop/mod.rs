@@ -3,6 +3,7 @@ mod analytics;
 mod assets;
 mod block_icon;
 mod catalog;
+mod commands;
 mod console;
 mod dashboard;
 pub mod design;
@@ -199,6 +200,7 @@ impl Desktop {
         let assistant = cx.new(|cx| Assistant::new(service.clone(), w, cx));
         preferences.update(cx, |view, cx| view.connect_assistant(&assistant, cx));
         let watches = vec![
+            Self::command_shortcut(cx),
             cx.subscribe_in(&fleet, w, |this, _, event, w, cx| match event {
                 FleetEvent::Open(id) => this.open_server(id, false, w, cx),
                 FleetEvent::Start(id) => this.open_server(id, true, w, cx),

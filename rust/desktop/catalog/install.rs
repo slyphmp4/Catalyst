@@ -58,6 +58,7 @@ struct Installer {
     project: Project,
     builds: Option<Result<Builds, String>>,
     installing: bool,
+    preview: Option<Value>,
     failure: Option<String>,
     /// Whether the version picker is open; the recommended build is preselected.
     picking: bool,
@@ -87,6 +88,7 @@ impl Catalog {
                 project,
                 builds: None,
                 installing: false,
+                preview: None,
                 failure: None,
                 picking: false,
             };
@@ -148,11 +150,44 @@ impl Installer {
             return;
         };
         let project = self.project.clone();
-        let payload = json!({
+        let mut payload = json!({
             "projectId": project.id, "projectType": self.server.kind, "loader": self.server.loader,
             "gameVersion": self.server.version, "versionId": id, "title": project.title,
             "slug": project.slug, "iconUrl": project.icon,
         });
+        let Some(preview) = self.preview.take() else {
+            self.installing = true;
+            self.failure = None;
+            self.picking = false;
+            cx.notify();
+            run(
+                self.app.clone(),
+                "previewModrinthInstall",
+                json!([self.server.id, payload]),
+                window,
+                cx,
+                |this, result, _, cx| {
+                    this.installing = false;
+                    match result {
+                        Ok(plan) if plan["success"] == true && plan["token"].is_string() => {
+                            this.preview = Some(plan)
+                        }
+                        Ok(value) => {
+                            this.failure = Some(
+                                value["error"]
+                                    .as_str()
+                                    .unwrap_or("Could not verify this build")
+                                    .to_owned(),
+                            )
+                        }
+                        Err(error) => this.failure = Some(error),
+                    }
+                    cx.notify();
+                },
+            );
+            return;
+        };
+        payload["token"] = preview["token"].clone();
         let installer = cx.entity().downgrade();
         self.failure = None;
         self.installing = self
@@ -228,7 +263,10 @@ impl Builds {
             });
             cx.subscribe(
                 &select,
-                |_, _, _: &SelectEvent<SearchableVec<BuildOption>>, cx| cx.notify(),
+                |this, _, _: &SelectEvent<SearchableVec<BuildOption>>, cx| {
+                    this.preview = None;
+                    cx.notify()
+                },
             )
             .detach();
             select
@@ -380,6 +418,25 @@ impl Render for Installer {
                 }
             }
         }
+        if let Some(plan) = &self.preview {
+            body = body.child(typography(TypeRole::Label).child("Files to install"));
+            for file in rows(&plan["files"]) {
+                body = body.child(typography(TypeRole::Footnote).text_color(p.muted).child(
+                    format!(
+                        "{} · {}",
+                        text(file, "fileName"),
+                        size(file["size"].as_u64().unwrap_or(0))
+                    ),
+                ));
+            }
+            for warning in rows(&plan["warnings"]).iter().filter_map(Value::as_str) {
+                body = body.child(
+                    typography(TypeRole::Footnote)
+                        .text_color(p.warning)
+                        .child(warning.to_owned()),
+                );
+            }
+        }
         let body = body.when_some(self.failure.as_ref(), |el, message| {
             el.child(error(message.clone(), cx))
         });
@@ -406,15 +463,15 @@ impl Render for Installer {
                         el.child(
                             capsule("install-modrinth-build")
                                 .label(if self.installing {
-                                    "Installing…"
-                                } else if compatible {
+                                    "Checking files…"
+                                } else if self.preview.is_some() {
                                     "Install"
                                 } else {
-                                    "Install anyway"
+                                    "Review installation"
                                 })
                                 .primary()
                                 .loading(self.installing)
-                                .disabled(self.installing)
+                                .disabled(self.installing || !compatible)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.install(window, cx)),
                                 ),
@@ -431,7 +488,7 @@ fn compatible(version: &Value, server: &Server) -> bool {
             .any(|game| game.as_str() == Some(server.version.as_str())))
         && rows(&version["loaders"]).iter().any(|loader| {
             loader.as_str() == Some(server.loader)
-                || server.loader == "cardboard"
+                || matches!(server.loader, "cardboard" | "paper")
                     && matches!(loader.as_str(), Some("paper" | "spigot" | "bukkit"))
         })
 }
