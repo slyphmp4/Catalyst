@@ -667,8 +667,14 @@ impl Editor {
                                 json!([id]),
                                 window,
                                 cx,
-                                move |this, _, window, cx| {
+                                move |this, result, window, cx| {
                                     this.busy = false;
+                                    let message = match result {
+                                        Err(reason) => format!(
+                                            "{message} Could not save the EULA choice. {reason}"
+                                        ),
+                                        Ok(_) => message,
+                                    };
                                     window.close_dialog(cx);
                                     if let Some(done) = this.done.take() {
                                         done(message, cx);

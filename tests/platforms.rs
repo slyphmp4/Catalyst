@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use catalyst::App;
 use serde_json::{Value, json};
 use std::{
@@ -193,9 +193,21 @@ fn loopback_cardboard() -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     let app = App::new(dir.path())?;
-    let data=success(app.call("createServer",&json!([{"name":"Private test","framework":"Cardboard","version":"26.4","ramMB":2048,"useNgrok":false,"enableAnalytics":true}]))?)?;
+    let game = std::env::var("CATALYST_TEST_GAME").unwrap_or_else(|_| "26.4".into());
+    ensure!(
+        matches!(game.as_str(), "26.2" | "26.3" | "26.4"),
+        "Unknown test game"
+    );
+    let config = json!({"name":"Private test","framework":"Cardboard","version":game,"ramMB":2048,"useNgrok":false,"enableAnalytics":true});
+    let data = success(app.call("createServer", &json!([config]))?)?;
     let id = data["server"]["id"].as_str().unwrap();
     let root = app.server_path(id)?;
+    if game == "26.2" {
+        for (kind, project) in [("mod", "gvQqBUqZ"), ("plugin", "Vebnzrzj")] {
+            let request = json!({"projectType":kind,"projectId":project});
+            success(app.call("installModrinthProject", &json!([id, request]))?)?;
+        }
+    }
     let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = socket.local_addr()?.port();
     fs::write(
@@ -209,7 +221,7 @@ fn loopback_cardboard() -> Result<()> {
     let result = (|| -> Result<()> {
         for action in ["startServer", "restartServer"] {
             success(app.call(action, &json!([id]))?)?;
-            let deadline = Instant::now() + Duration::from_secs(200);
+            let deadline = Instant::now() + Duration::from_secs(300);
             loop {
                 std::thread::sleep(Duration::from_millis(450));
                 let status = app.server(id)?["status"].clone();
@@ -221,11 +233,21 @@ fn loopback_cardboard() -> Result<()> {
                     "Server failed to start"
                 );
             }
-            std::thread::sleep(Duration::from_secs(12));
-            eprintln!(
-                "{action} stats {}",
-                app.call("getServerStats", &json!([id]))?
-            );
+            let deadline = Instant::now() + Duration::from_secs(25);
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let stats = app.call("getServerStats", &json!([id]))?;
+                if stats["memoryUsedMB"].as_u64().unwrap_or_default() > 0
+                    && stats["tps"].as_f64().unwrap_or_default() > 0.0
+                {
+                    eprintln!("{action} {game} stats {stats}");
+                    break;
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "No memory or TPS reading for {game}: {stats}"
+                );
+            }
             ensure!(
                 app.server(id)?["status"] == "Online",
                 "Exited after startup"
@@ -234,6 +256,35 @@ fn loopback_cardboard() -> Result<()> {
         Ok(())
     })();
     app.shutdown();
+    let result =
+        result.and_then(|_| {
+            let analytics = success(app.call("getAnalyticsData", &json!([id]))?)?;
+            ensure!(
+                analytics["data"]["overview"].is_object(),
+                "Missing analytics"
+            );
+            let records = app.call("getServerLogs", &json!([id]))?;
+            let log = records
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|line| line["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            ensure!(
+                log.contains("CatalystAnalytics") && root.join("world/level.dat").is_file(),
+                "Missing analytics or world"
+            );
+            if game == "26.2" {
+                ensure!(
+                    log.to_lowercase().contains("lithium")
+                        && log.lines().any(|line| line.contains("LuckPerms")
+                            && line.contains("Successfully enabled")),
+                    "Hybrid content was not enabled"
+                );
+            }
+            Ok(())
+        });
     if result.is_err() {
         let logs = app.call("getServerLogs", &json!([id]))?;
         for entry in logs.as_array().unwrap().iter() {
@@ -311,5 +362,49 @@ fn hybrid_catalogs() -> Result<()> {
             project
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Live Fabric launcher, version metadata and loader"]
+fn fabric_switch_and_rollback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = App::new(dir.path())?;
+    let game = "26.4";
+    let resolved = app.call("listFabricLoaders", &json!([game]))?;
+    let pinned = resolved["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["stable"] == false && !v["version"].as_str().unwrap_or("").contains("-"))
+        .context("Missing an alternate loader")?["version"]
+        .clone();
+    let data=success(app.call("createServer",&json!([{"name":"Fabric test","framework":"Fabric","version":game,"fabricLoaderSelection":pinned,"ramMB":2048}]))?)?;
+    let id = data["server"]["id"].as_str().unwrap();
+    let root = app.server_path(id)?;
+    let script = fs::read(root.join("start.bat"))?;
+    assert_eq!(app.server(id)?["fabricLoaderVersion"], pinned);
+    assert_eq!(
+        success(app.call("applyFabricLoader", &json!([id, "stable"]))?)?["updated"],
+        true
+    );
+    let updated = app.server(id)?;
+    ensure!(
+        updated["fabricLoaderVersion"] != pinned,
+        "Upgrade did not take effect"
+    );
+    eprintln!("Verified {} to {}", pinned, updated["fabricLoaderVersion"]);
+    success(app.call("applyFabricLoader", &json!([id, "rollback"]))?)?;
+    assert_eq!(app.server(id)?["fabricLoaderVersion"], pinned);
+    assert_eq!(fs::read(root.join("start.bat"))?, script);
+    fs::write(root.join("start.bat"), "my custom launch script")?;
+    assert!(
+        app.call("applyFabricLoader", &json!([id, "latest"]))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("start.bat"))?,
+        "my custom launch script"
+    );
     Ok(())
 }

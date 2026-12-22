@@ -24,8 +24,21 @@ pub fn run<T: 'static>(
     cx: &mut Context<T>,
     done: impl FnOnce(&mut T, Result<Value, String>, &mut Window, &mut Context<T>) + 'static,
 ) {
+    run_map(app, action, args, window, cx, Ok, done)
+}
+
+/// Prepare large results away from the render thread as well as running the service there.
+pub(super) fn run_map<T: 'static, R: Send + 'static>(
+    app: Arc<Services>,
+    action: &'static str,
+    args: Value,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    prepare: impl FnOnce(Value) -> Result<R, String> + Send + 'static,
+    done: impl FnOnce(&mut T, Result<R, String>, &mut Window, &mut Context<T>) + 'static,
+) {
     cx.global_mut::<Activity>().pending += 1;
-    let work = cx.background_spawn(async move { execute(&app, action, &args) });
+    let work = cx.background_spawn(async move { execute(&app, action, &args).and_then(prepare) });
     cx.spawn_in(window, async move |this, cx| {
         let result = work.await;
         let _ = cx.update(|window, cx| {
@@ -63,6 +76,11 @@ pub fn run<T: 'static>(
                         "saveServerProperties"
                             | "changeVelocityNetwork"
                             | "writeServerFile"
+                            | "installModrinthProject"
+                            | "removeModrinthInstall"
+                            | "updateModrinthInstall"
+                            | "applyFabricLoader"
+                            | "applyCardboard"
                             | "applyAiAssistantAction"
                             | "restoreBackup"
                     )

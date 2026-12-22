@@ -113,7 +113,11 @@ impl Editor {
             Load::Failed(problem) => body
                 .child(naked_input(
                     &create.version,
-                    "Minecraft Version",
+                    if create.software == "Velocity" {
+                        "Velocity Version"
+                    } else {
+                        "Minecraft Version"
+                    },
                     self.busy,
                     p,
                 ))

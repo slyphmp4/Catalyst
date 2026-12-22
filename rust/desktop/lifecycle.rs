@@ -26,7 +26,7 @@ impl Desktop {
                 self.properties_rev = properties;
                 server.properties.update(cx, |p, cx| p.refresh(cx));
             }
-            if self.page == Page::Server {
+            if self.page == Page::Server && server.tab == Tab::Overview {
                 server.overview.update(cx, |v, cx| v.poll(w, cx));
             }
             if server.tab == Tab::Settings {

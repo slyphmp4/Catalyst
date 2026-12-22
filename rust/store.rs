@@ -77,6 +77,14 @@ fn load(root: &Path) -> Result<Vec<Value>> {
                     continue;
                 }
                 let path = entry.path();
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".catalyst-")
+                    || crate::transaction::ready(&path).is_err()
+                {
+                    continue;
+                }
                 let has_jar = fs::read_dir(&path).ok().is_some_and(|mut children| {
                     children.any(|entry| {
                         entry.ok().is_some_and(|child| {
@@ -374,6 +382,7 @@ fn delete_server(app: &Arc<App>, id: &str) -> Result<Value> {
             .context("Invalid server path")?,
     );
     if let Some(folder) = managed_server_folder(&app.root, path)? {
+        crate::transaction::ready(&folder)?;
         let shared = records.iter().any(|other| {
             other["serverPath"]
                 .as_str()

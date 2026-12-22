@@ -29,7 +29,7 @@ pub(super) fn loader_menu<T: 'static>(
             ["stable", "latest"]
                 .into_iter()
                 .chain(versions.iter().map(String::as_str))
-                .fold(menu, |menu, s| {
+                .fold(menu.max_h(px(320.)), |menu, s| {
                     let value = s.to_owned();
                     let view = view.clone();
                     menu.item(

@@ -125,25 +125,28 @@ impl Overview {
     }
 
     pub fn poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let rev = self.service.event_revision("consoleOutput");
-        if !self.reading && (self.logs.is_empty() && self.last_sample.is_none() || rev != self.seen)
-        {
-            self.seen = rev;
+        let rev = self.service.console_revision(&self.id);
+        if !self.reading && rev != self.seen {
             self.reading = true;
             run(
                 self.service.clone(),
                 "getServerLogs",
-                json!([self.id]),
+                json!([self.id, self.seen]),
                 w,
                 cx,
                 |this, result, _, _| {
                     this.reading = false;
-                    if let Ok(Value::Array(logs)) = result {
+                    if let Ok(mut batch) = result
+                        && let Value::Array(logs) = batch["lines"].take()
+                    {
                         // Follow new output only while the reader is at the bottom, so
                         // scrolling up to read or select isn't yanked away.
                         let following = this.logs.is_empty()
                             || this.scroll.offset().y <= -this.scroll.max_offset().y + px(24.);
-                        this.logs = logs;
+                        this.seen = batch["revision"].as_u64().unwrap_or_default();
+                        this.logs.extend(logs);
+                        let retained = batch["retained"].as_u64().unwrap_or_default() as usize;
+                        this.logs.drain(..this.logs.len().saturating_sub(retained));
                         if following {
                             this.scroll.scroll_to_bottom();
                         }

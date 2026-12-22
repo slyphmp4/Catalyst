@@ -26,14 +26,14 @@ const STOP_COMMANDS: &str = "save-all flush\nstop";
 const WORLD_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const STATS_INTERVAL: Duration = Duration::from_secs(10);
-const MEMORY_INTERVAL: Duration = Duration::from_secs(30);
+const MEMORY_INTERVAL: Duration = Duration::from_secs(5);
 const BACKUP_SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LOG_LINES: usize = 500;
 
 #[derive(Default)]
 pub struct Runtime {
     registry: Mutex<Registry>,
-    logs: Mutex<HashMap<String, VecDeque<Value>>>,
+    logs: Mutex<HashMap<String, Console>>,
     java_install: Mutex<()>,
 }
 
@@ -129,7 +129,10 @@ struct State {
     proxy: bool,
     tick_query: bool,
     tick_paused: bool,
-    tps_disabled: bool,
+    tick_pending: Option<Instant>,
+    proxy_listening: bool,
+    probe_disabled: bool,
+    last_measured: Option<Instant>,
     tps_continued: bool,
     poll_until: Option<Instant>,
     show_stats_until: Option<Instant>,
@@ -162,6 +165,7 @@ struct Stats {
     memory_max_mb: u64,
     online_players: Vec<String>,
     player_count: usize,
+    players_known: bool,
     max_players: u64,
 }
 
@@ -189,7 +193,12 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         "getServerLogs" => {
             let id = util::arg(args, 0)?;
             let logs = app.runtime.logs.lock().unwrap();
-            Ok(logs.get(id).map_or_else(|| json!([]), |lines| json!(lines)))
+            let empty = Console::default();
+            let log = logs.get(id).unwrap_or(&empty);
+            Ok(match args[1].as_u64() {
+                None => json!(log.lines),
+                Some(after) => log.since(after),
+            })
         }
         "getServerStats" => {
             let id = util::arg(args, 0)?;
@@ -233,19 +242,56 @@ pub fn shutdown(app: &Arc<App>) {
     });
 }
 
+#[derive(Default)]
+struct Console {
+    lines: VecDeque<Value>,
+    bytes: usize,
+    revision: u64,
+}
+impl Console {
+    fn push(&mut self, text: &str, kind: &str) {
+        let text = &text[..text.floor_char_boundary(8195)];
+        self.bytes += text.len();
+        self.revision += 1;
+        self.lines
+            .push_back(json!({"timestamp":util::now(),"type":kind,"text":text}));
+        while self.lines.len() > MAX_LOG_LINES || self.bytes > 512 * 1024 {
+            let first = self.lines.pop_front().unwrap();
+            self.bytes -= first["text"].as_str().unwrap().len();
+        }
+    }
+    fn since(&self, after: u64) -> Value {
+        let retained = self.lines.len().min(300);
+        let count = (self.revision.saturating_sub(after) as usize).min(retained);
+        let mut result = json!({"revision":self.revision,"retained":retained});
+        result["lines"] = Value::Array(
+            self.lines
+                .iter()
+                .skip(self.lines.len() - count)
+                .cloned()
+                .collect(),
+        );
+        result
+    }
+}
+impl App {
+    pub fn console_revision(&self, id: &str) -> u64 {
+        self.runtime
+            .logs
+            .lock()
+            .unwrap()
+            .get(id)
+            .map_or(0, |log| log.revision)
+    }
+}
 fn log(app: &App, id: &str, text: &str, kind: &str) {
-    let line = json!({"timestamp": util::now(), "text": text, "type": kind});
     let mut logs = app.runtime.logs.lock().unwrap();
-    let lines = if let Some(lines) = logs.get_mut(id) {
-        lines
+    let console = if let Some(log) = logs.get_mut(id) {
+        log
     } else {
         logs.entry(id.to_owned()).or_default()
     };
-    if lines.len() == MAX_LOG_LINES {
-        lines.pop_front();
-    }
-    app.publish("consoleOutput", json!({"serverId": id, "line": line}));
-    lines.push_back(line);
+    console.push(text, kind);
 }
 
 fn status(
@@ -482,8 +528,7 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     log(app, id, "Starting server...", "system");
     state.input = child.stdin.take();
     state.proxy = proxy;
-    state.tick_query = !plugins
-        && !proxy
+    state.tick_query = !proxy
         && record["version"]
             .as_str()
             .and_then(catalog::release_key)
@@ -497,6 +542,7 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         memory_max_mb: ram,
         online_players: Vec::new(),
         player_count: 0,
+        players_known: !proxy,
         max_players,
     });
     state.readers = 2;
@@ -518,7 +564,8 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     );
     let app = Arc::clone(app);
     let instance = Arc::clone(instance);
-    thread::spawn(move || supervise(&app, &id, &instance, child, plugins));
+    let native_tps = matches!(record["framework"].as_str(), Some("Paper" | "Purpur"));
+    thread::spawn(move || supervise(&app, &id, &instance, child, native_tps));
     Ok(())
 }
 
@@ -604,6 +651,7 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
     if let Some(name) = parse::player_join(message) {
         if !stats.online_players.iter().any(|online| online == name) {
             stats.online_players.push(name.to_owned());
+            stats.player_count = (stats.player_count + 1).max(stats.online_players.len());
             changed = true;
         }
     } else if let Some(name) = parse::player_leave(message)
@@ -613,19 +661,40 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
             .position(|online| online == name)
     {
         stats.online_players.remove(index);
+        stats.player_count = stats
+            .player_count
+            .saturating_sub(1)
+            .max(stats.online_players.len());
         changed = true;
     }
     let mut roster_changed = changed;
+    let roster = (!state.proxy).then(|| parse::roster(message)).flatten();
+    let listing = roster.is_some();
     if state.proxy {
         if let Some(n) = parse::proxy_players(&line) {
+            state.tick_pending = None;
+            state.probe_disabled = false;
+            stats.players_known = true;
             roster_changed = stats.player_count != n;
             stats.player_count = n;
             changed |= roster_changed;
         }
     } else {
-        stats.player_count = stats.online_players.len();
+        if let Some((count, names)) = roster {
+            roster_changed = stats.player_count != count;
+            changed |= roster_changed || stats.online_players != names;
+            stats.player_count = count;
+            stats.online_players = names;
+        }
+        if state.tick_query && parse::tick_line(message) {
+            state.tick_pending = None;
+            state.probe_disabled = false;
+        }
         if state.tick_query
             && let Some(rate) = parse::tick_feedback(message, &mut state.tick_paused)
+            && state
+                .last_measured
+                .is_none_or(|last| last.elapsed() > Duration::from_secs(25))
         {
             stats.tps = Some(rate);
             stats.tps_estimated = true;
@@ -633,6 +702,7 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         }
     }
     if let Some(tps) = tps.filter(|value| value.is_finite()) {
+        state.last_measured = Some(now);
         stats.tps = Some(tps);
         stats.tps_estimated = false;
         changed = true;
@@ -667,7 +737,16 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         state.last_memory_report = Some(now);
         changed = true;
     }
-    if !state.ready && parse::ready(message) {
+    if !state.ready && state.proxy && parse::listening(message) {
+        state.proxy_listening = true;
+    }
+    if !state.ready
+        && if state.proxy {
+            state.proxy_listening && parse::proxy_ready(message)
+        } else {
+            parse::ready(message)
+        }
+    {
         state.ready = true;
         if let Err(error) = status(app, id, "Online", Some(&stats.players()), false) {
             log(
@@ -686,18 +765,22 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         && !state.show_stats_until.is_some_and(|until| now < until)
         && (parse::internal_stats(message, continuation && tps.is_some())
             || state.tick_query && parse::tick_line(message)
-            || state.proxy && parse::proxy_players(&line).is_some());
-    if internal && parse::unknown_command(message) {
-        state.tps_disabled = true;
-    }
+            || listing
+            || state.proxy
+                && (parse::proxy_players(&line).is_some()
+                    || message.ends_with("To view all players on servers, use /glist all.")));
     !internal
 }
 
-fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, plugins: bool) {
+fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, native_tps: bool) {
     let mut system = System::new().ok();
     let pid = Pid::from_u32(child.id());
     let mut next_memory = Instant::now();
-    let mut next_stats = next_memory + STATS_INTERVAL;
+    let mut next_stats = next_memory;
+    let mut next_probe = next_memory;
+    let mut spark = false;
+    let startup = next_memory;
+    let mut warned = false;
     let mut next_save = next_memory + WORLD_SAVE_INTERVAL;
     let result = loop {
         match child.try_wait() {
@@ -735,7 +818,9 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, pl
                             true,
                             ProcessRefreshKind::nothing().with_memory(),
                         );
-                        if let Some(process) = system.process(pid) {
+                        if let Some(process) = system.process(pid)
+                            && process.memory() > 0
+                        {
                             state
                                 .stats
                                 .as_mut()
@@ -752,22 +837,64 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, pl
                     next_save = now + WORLD_SAVE_INTERVAL;
                     let _ = state.send(WORLD_SAVE);
                 }
-                if now >= next_stats {
-                    next_stats = now + STATS_INTERVAL;
-                    let probe = if state.proxy {
-                        "glist"
-                    } else if state.tick_query {
-                        "tick query"
-                    } else {
-                        "tps"
-                    };
-                    if state.ready
-                        && (plugins || state.tick_query || state.proxy)
-                        && !state.tps_disabled
-                        && state.send(probe).is_ok()
-                    {
-                        state.poll_until = Some(now + Duration::from_secs(12));
+                if !state.ready && !warned && startup.elapsed() >= Duration::from_secs(120) {
+                    warned = true;
+                    log(
+                        app,
+                        id,
+                        "Startup is taking longer than usual. Check the console for errors or stop the server.",
+                        "system",
+                    );
+                }
+                if !state.probe_disabled
+                    && state
+                        .tick_pending
+                        .is_some_and(|sent| now.duration_since(sent) >= Duration::from_secs(15))
+                {
+                    state.probe_disabled = true;
+                    let proxy = state.proxy;
+                    if let Some(stats) = state.stats.as_mut() {
+                        if proxy {
+                            stats.players_known = false;
+                        }
+                        if stats.tps_estimated {
+                            stats.tps = None;
+                            stats.tps_estimated = false;
+                        }
                     }
+                    if !native_tps {
+                        log(
+                            app,
+                            id,
+                            if proxy {
+                                "No glist response. Automatic player queries paused."
+                            } else {
+                                "No tick query response. Automatic TPS queries paused."
+                            },
+                            "system",
+                        );
+                    }
+                }
+                if state.ready && state.backup == BackupSave::Idle && now >= next_stats {
+                    next_stats = now + STATS_INTERVAL;
+                    if !state.proxy {
+                        let _ = state.send("list");
+                        if native_tps {
+                            let _ = state.send(if spark { "spark tps" } else { "tps" });
+                            spark = !spark;
+                        }
+                    }
+                    if now >= next_probe
+                        && (state.proxy || state.tick_query)
+                        && !state.probe_disabled
+                    {
+                        let probe = if state.proxy { "glist" } else { "tick query" };
+                        if state.send(probe).is_ok() {
+                            state.tick_pending = Some(now);
+                            next_probe = now + Duration::from_secs(30);
+                        }
+                    }
+                    state.poll_until = Some(now + Duration::from_secs(5));
                     publish_stats(app, &state);
                 }
             }
@@ -977,7 +1104,18 @@ fn send(app: &Arc<App>, id: &str, command: &str) -> Result<()> {
     );
     state.send(command)?;
     log(app, id, &format!("> {command}"), "system");
-    if command.eq_ignore_ascii_case("tps") || command.eq_ignore_ascii_case("memory") {
+    if [
+        "tps",
+        "spark tps",
+        "list",
+        "memory",
+        "tick query",
+        "glist",
+        "glist all",
+    ]
+    .iter()
+    .any(|name| command.eq_ignore_ascii_case(name))
+    {
         state.show_stats_until = Some(Instant::now() + Duration::from_secs(6));
     }
     Ok(())
@@ -1068,6 +1206,22 @@ mod tests {
         let mut stdin = Vec::new();
         write_command(&mut stdin, STOP_COMMANDS).unwrap();
         assert_eq!(stdin, b"save-all flush\nstop\n");
+    }
+
+    #[test]
+    fn console_history_is_bounded_and_incremental() {
+        let mut console = Console::default();
+        for _ in 0..800 {
+            console.push("line", "stdout");
+        }
+        assert_eq!(console.lines.len(), 500);
+        assert_eq!(console.since(0)["lines"].as_array().unwrap().len(), 300);
+        assert_eq!(console.since(799)["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(console.since(800)["lines"], json!([]));
+        for _ in 0..100 {
+            console.push(&"я".repeat(8000), "stdout");
+        }
+        assert!(console.bytes <= 512 * 1024);
     }
 
     #[test]

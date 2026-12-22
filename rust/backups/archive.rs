@@ -424,6 +424,14 @@ pub(super) fn restore(staged: TempDir, root: &Path) -> Result<()> {
     let before = fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
     let after = fs::read_dir(&incoming)?.collect::<io::Result<Vec<_>>>()?;
     fs::create_dir(&previous)?;
+    let marker = crate::transaction::marker(root)?;
+    let mut journal = File::create_new(&marker)?;
+    serde_json::to_writer(
+        &mut journal,
+        &serde_json::json!({"version":1,"stagingPath":incoming,"recoveryPath":previous}),
+    )?;
+    journal.sync_all()?;
+    drop(journal);
     let mut moved_out = Vec::new();
     let mut moved_in = Vec::new();
     let result = (|| -> Result<()> {
@@ -471,8 +479,10 @@ pub(super) fn restore(staged: TempDir, root: &Path) -> Result<()> {
                 recovery.join("previous").display()
             );
         }
+        fs::remove_file(&marker)?;
         return Err(error);
     }
+    fs::remove_file(&marker)?;
     Ok(())
 }
 

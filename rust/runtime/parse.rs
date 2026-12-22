@@ -51,16 +51,31 @@ pub(super) fn console_lines(
     mut input: impl BufRead,
     mut consume: impl FnMut(&str),
 ) -> io::Result<()> {
-    let mut buffer = Vec::new();
+    let mut buffer = Vec::with_capacity(1024);
+    let mut clipped = false;
     loop {
-        buffer.clear();
-        if input.read_until(b'\n', &mut buffer)? == 0 {
-            return Ok(());
-        }
-        let line = String::from_utf8_lossy(&buffer);
-        let line = line.trim_end_matches(['\r', '\n']);
-        if !line.trim().is_empty() {
-            consume(line);
+        let chunk = input.fill_buf()?;
+        let eof = chunk.is_empty();
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let n = newline.unwrap_or(chunk.len());
+        let take = n.min(8192 - buffer.len());
+        buffer.extend_from_slice(&chunk[..take]);
+        clipped |= n > take;
+        input.consume(n + usize::from(newline.is_some()));
+        if newline.is_some() || eof {
+            if clipped {
+                buffer.extend_from_slice("…".as_bytes());
+            }
+            let line = String::from_utf8_lossy(&buffer);
+            let line = line.trim_end_matches('\r');
+            if !line.trim().is_empty() {
+                consume(line);
+            }
+            if eof {
+                return Ok(());
+            }
+            buffer.clear();
+            clipped = false;
         }
     }
 }
@@ -78,9 +93,25 @@ pub(super) fn message(line: &str) -> &str {
 }
 
 pub(super) fn ready(message: &str) -> bool {
-    static READY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^Done \([0-9]+(?:\.[0-9]+)?s\)!?").unwrap());
+    static READY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^Done \([0-9]+(?:[.,][0-9]+)?s\)! For help, type (?:"help"|help)\s*$"#)
+            .unwrap()
+    });
     READY.is_match(message)
+}
+
+pub(super) fn proxy_ready(message: &str) -> bool {
+    static READY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:\[com\.velocitypowered\.proxy\.Velocity\]:\s+)?Done \([0-9]+(?:[.,][0-9]+)?\s*s\)!\s*$").unwrap()
+    });
+    READY.is_match(message)
+}
+
+pub(super) fn listening(message: &str) -> bool {
+    static LISTEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:\[com\.velocitypowered\.proxy\.network\.ConnectionManager\]:\s+)?Listening on .+:\d+\s*$").unwrap()
+    });
+    LISTEN.is_match(message)
 }
 
 pub(super) fn restarting(message: &str) -> bool {
@@ -115,7 +146,27 @@ fn player<'a>(message: &'a str, suffix: &str) -> Option<&'a str> {
     // Minecraft 26 logs join and leave messages as "System chat: <name> joined the game".
     let message = message.strip_prefix("System chat: ").unwrap_or(message);
     let name = message.strip_suffix(suffix)?;
-    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
+    player_name(name).then_some(name)
+}
+fn player_name(name: &str) -> bool {
+    (1..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+pub(super) fn roster(message: &str) -> Option<(usize, Vec<String>)> {
+    static LIST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^There are (\d{1,7}) (?:of a max of|out of (?:a )?maximum) \d+ players online:\s*(.*)$").unwrap()
+    });
+    let caps = LIST.captures(message.strip_prefix("System chat: ").unwrap_or(message))?;
+    let count = caps[1].parse().ok()?;
+    if count > 1_000_000 {
+        return None;
+    }
+    let mut names = vec![];
+    for name in caps[2].split(',').map(str::trim).filter(|n| player_name(n)) {
+        if names.len() < count && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Some((count, names))
 }
 
 pub(super) fn max_players(message: &str) -> Option<u64> {
@@ -123,7 +174,10 @@ pub(super) fn max_players(message: &str) -> Option<u64> {
         Regex::new(r"(?i)^There are \d+ (?:of a max of|out of (?:a )?maximum) (\d+) players")
             .unwrap()
     });
-    CAPACITY.captures(message)?[1].parse().ok()
+    CAPACITY.captures(message.strip_prefix("System chat: ").unwrap_or(message))?[1]
+        .parse()
+        .ok()
+        .filter(|n| *n <= 1_000_000)
 }
 
 fn stats_message(message: &str) -> &str {
@@ -278,6 +332,41 @@ mod tests {
     use std::io::BufReader;
 
     #[test]
+    fn caps_long_console_fragments_and_resumes_at_newline() {
+        let mut lines = vec![];
+        let raw = format!("{}\nready\n", "a".repeat(1_000_000));
+        console_lines(BufReader::with_capacity(512, raw.as_bytes()), |s| {
+            lines.push(s.to_string())
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with('…') && lines[0].len() < 8200);
+        assert_eq!(lines[1], "ready");
+    }
+
+    #[test]
+    fn distinguishes_loader_progress_from_real_readiness() {
+        assert!(!ready("Done (2.31s)!"));
+        assert!(ready(message(
+            r#"[14:03:54] [Server thread/INFO] (Minecraft) Done (4.265s)! For help, type "help""#
+        )));
+        assert!(listening(message(
+            "[10:40:51 INFO] [com.velocitypowered.proxy.network.ConnectionManager]: Listening on /127.0.0.1:25577"
+        )));
+        assert!(proxy_ready(
+            "[com.velocitypowered.proxy.Velocity]: Done (1,51 s)!"
+        ));
+        assert!(!proxy_ready("[SomePlugin]: Done (0.0s)!"));
+        assert_eq!(
+            tick_feedback(
+                "Average time per tick: 59.0 ms (Target: 50.0 ms)",
+                &mut false
+            ),
+            Some(1000. / 59.)
+        );
+    }
+
+    #[test]
     fn reads_chunked_utf8_and_unterminated_final_line() {
         let mut lines = Vec::new();
         let input = BufReader::with_capacity(2, "first\r\n\n⚡ ready\nlast".as_bytes());
@@ -316,6 +405,19 @@ mod tests {
         assert_eq!(save, BackupSave::Resumed);
     }
 
+    #[test]
+    fn reconciles_online_roster_without_counting_chat() {
+        assert_eq!(
+            roster("There are 3 of a max of 20 players online: Tess, Tess, Bob"),
+            Some((3, vec!["Tess".into(), "Bob".into()]))
+        );
+        assert!(roster("<Tess> There are 0 of a max of 20 players online: ").is_none());
+        assert_eq!(
+            roster("System chat: There are 0 of a max of 20 players online:"),
+            Some((0, vec![]))
+        );
+        assert!(player_join("<Steve> joined the game").is_none());
+    }
     #[test]
     fn parses_paper_spark_and_grouped_memory_without_hiding_chat() {
         assert_eq!(

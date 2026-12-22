@@ -157,6 +157,17 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
             })?;
 
             fs::rename(&staging, directory.join(jar))?;
+            if framework == Framework::Fabric {
+                let (version, _) =
+                    super::fabric::loader_versions(jar).context("Unexpected Fabric launcher")?;
+                let managed = directory.join(".catalyst");
+                fs::create_dir_all(&managed)?;
+                super::fabric::fetch_loader(
+                    app,
+                    version,
+                    &managed.join(format!("loader-{version}.jar")),
+                )?;
+            }
         } else {
             progress(
                 app,

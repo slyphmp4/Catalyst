@@ -152,7 +152,10 @@ impl Render for Overview {
                 .filter(|_| online)
                 .map_or("—".into(), |n| format!("{n:.digits$}\u{a0}{unit}"))
         };
-        let players = match (online, text(&self.record, "players")) {
+        let players = match (
+            online && self.stats["playersKnown"] != false,
+            text(&self.record, "players"),
+        ) {
             (true, value) if !value.is_empty() => value.replace(' ', ""),
             _ => "—".into(),
         };

@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::BTreeMap, rc::Rc};
+use std::{cmp::Reverse, collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::SharedString;
@@ -31,7 +31,7 @@ pub(super) struct Sample {
     pub value: f64,
 }
 
-pub(super) type Series = Rc<[Sample]>;
+pub(super) type Series = Arc<[Sample]>;
 
 pub(super) struct Player {
     pub id: SharedString,
@@ -223,7 +223,7 @@ pub(super) fn normalize_brand(value: &str) -> &str {
 
 fn series(value: &Value, metric: impl Fn(&Value) -> Option<f64>) -> Series {
     let Some(rows) = value.as_array() else {
-        return Rc::from([]);
+        return Arc::from([]);
     };
     let mut points: Vec<_> = rows
         .iter()

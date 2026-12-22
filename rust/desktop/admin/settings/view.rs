@@ -183,13 +183,21 @@ impl Admin {
         )];
         if matches!(text(&self.server, "framework"), "Fabric" | "Cardboard") {
             let hybrid = self.server["framework"] == "Cardboard";
-            let disabled = locked || !self.stopped() || dirty;
-            let info_text = if hybrid {
+            let disabled =
+                locked || !self.stopped() || dirty || hybrid && self.server["cardboard"].is_null();
+            let info_text = if hybrid && self.server["cardboard"].is_null() {
+                "Component information is missing. Restore a backup before starting.".to_owned()
+            } else if hybrid {
+                let info = &self.server["cardboard"];
+                let source = if info["source"] == "fork" {
+                    "slyphmp4"
+                } else {
+                    "CardboardPowered"
+                };
                 format!(
-                    "{} · Fabric API {} · Loader {}",
-                    text(&self.server["cardboard"], "version"),
-                    text(&self.server["cardboard"], "api"),
-                    text(&self.server, "fabricLoaderVersion")
+                    "{} · {source} · Minecraft {}",
+                    text(info, "version"),
+                    text(&self.server, "version")
                 )
             } else {
                 format!("Installed {}", text(&self.server, "fabricLoaderVersion"))
@@ -218,7 +226,10 @@ impl Admin {
                     |r| {
                         r.child(
                             soft_capsule("platform-rollback", cx)
-                                .label("Roll back")
+                                .label(self.server["cardboard"]["rollback"].as_str().map_or_else(
+                                    || "Roll back".to_owned(),
+                                    |v| format!("Roll back to {v}"),
+                                ))
                                 .disabled(disabled)
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.change_platform(true, w, cx)),
@@ -232,6 +243,24 @@ impl Admin {
                 controls,
                 cx,
             ));
+            if hybrid && self.server["cardboard"].is_object() {
+                let components = &self.server["cardboard"];
+                let common = components["common"].as_str().unwrap_or("Not required");
+                info.push(list_row(
+                    "Fabric Loader",
+                    hint(format!("Fabric API {}", text(components, "api"))),
+                    muted(text(&self.server, "fabricLoaderVersion").to_owned(), cx),
+                    cx,
+                ));
+                info.push(list_row(
+                    "iCommon",
+                    hint(
+                        "Rollback only affects server components. Back up your world first.".into(),
+                    ),
+                    muted(common.to_owned(), cx),
+                    cx,
+                ));
+            }
         }
         if !created.is_empty() {
             info.push(list_row(

@@ -113,7 +113,15 @@ pub fn apply(app: &App, id: &str, selection: &str) -> Result<Value> {
     let ram = record["ramMB"]
         .as_u64()
         .context("Missing RAM configuration")?;
+    ensure!(
+        old.starts_with(&format!("fabric-server-mc.{game}-loader.")),
+        "Only managed launchers can be upgraded"
+    );
+    let (old_version, _) = loader_versions(old).context("Unrecognized Fabric launcher")?;
+    let old_target = util::safe_path(&root, path_segment(old)?)?;
+    let old_hash = hash(&old_target)?;
     let script = util::safe_path(&root, "start.bat")?;
+    let had_script = script.try_exists()?;
     ensure!(
         !script.try_exists()?
             || transaction::text(&root, "start.bat")? == store::start_bat(ram, old)?,
@@ -144,7 +152,15 @@ pub fn apply(app: &App, id: &str, selection: &str) -> Result<Value> {
         }
         let staged = batch.dir().join("launcher");
         asset.fetch(app, &staged, |_, _| {})?;
-        batch.file(util::safe_path(&root, &asset.jar_file)?, Some(staged))?;
+        let target = util::safe_path(&root, path_segment(&asset.jar_file)?)?;
+        if target.try_exists()? {
+            ensure!(
+                hash(&target)? == hash(&staged)?,
+                "A different file already exists at the target launcher path"
+            );
+        } else {
+            batch.file(target, Some(staged))?;
+        }
         asset.jar_file
     };
     let (version, installer) = loader_versions(&next).context("Invalid launcher")?;
@@ -164,7 +180,26 @@ pub fn apply(app: &App, id: &str, selection: &str) -> Result<Value> {
         Some(&loader),
         &[],
     )?;
-    let old_hash = hash(&util::safe_path(&root, path_segment(old)?)?)?;
+    // Keep the original loader metadata with the original launcher for offline rollback.
+    if !rollback && old_version != version {
+        let prior_cache = util::safe_path(&root, &format!(".catalyst/loader-{old_version}.jar"))?;
+        if !prior_cache.try_exists()? {
+            let previous = batch.dir().join("previous-loader");
+            fetch_loader(app, old_version, &previous)?;
+            batch.file(prior_cache, Some(previous))?;
+        }
+    }
+    let current = app.server(id)?;
+    ensure!(
+        current["jarFile"] == old
+            && record["version"] == current["version"]
+            && current["ramMB"] == ram
+            && hash(&old_target)? == old_hash
+            && had_script == script.try_exists()?
+            && (!had_script
+                || transaction::text(&root, "start.bat")? == store::start_bat(ram, old)?),
+        "The launch configuration changed during the update"
+    );
     batch.put(
         backup,
         serde_json::to_vec(&json!({"jarFile":old,"hash":old_hash}))?,

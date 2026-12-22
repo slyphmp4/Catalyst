@@ -23,8 +23,8 @@ use self::data::{Snapshot, parse_time};
 use super::{
     design::{Metrics, Palette, TypeRole, capsule, column, faded, row, scroll, text, typography},
     motion::Transition,
-    run,
     segmented::segmented,
+    service::run_map,
 };
 
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -102,6 +102,7 @@ pub struct Analytics {
     enabled: bool,
     supported: bool,
     snapshot: Option<Snapshot>,
+    revision: Option<String>,
     read_status: ReadStatus,
     busy: bool,
     last_request: Option<Instant>,
@@ -166,6 +167,7 @@ impl Analytics {
             enabled: server["analyticsEnabled"].as_bool() != Some(false),
             supported: supports_analytics(server),
             snapshot: None,
+            revision: None,
             read_status: ReadStatus::Unchecked,
             busy: false,
             last_request: None,
@@ -241,31 +243,35 @@ impl Analytics {
         self.wake = None;
         self.busy = true;
         self.last_request = Some(Instant::now());
-        run(
+        run_map(
             self.app.clone(),
             "getAnalyticsData",
-            json!([self.id]),
+            json!([self.id, self.revision]),
             window,
             cx,
+            |mut response| {
+                if response["unchanged"] == true {
+                    return Ok(None);
+                }
+                if !response["data"]["overview"].is_object() {
+                    return Err("The analytics file is missing its overview.".into());
+                }
+                let data = response["data"].take();
+                let last = parse_time(text(&data, "lastUpdated"));
+                Ok(Some((
+                    response["revision"].as_str().map(str::to_owned),
+                    Snapshot::new(data, last),
+                )))
+            },
             |this, result, _, cx| {
                 this.busy = false;
                 this.read_status = match result {
-                    Ok(mut response) if response["data"]["overview"].is_object() => {
-                        let data = response["data"].take();
-                        let last = parse_time(text(&data, "lastUpdated"));
-                        if last.is_none()
-                            || this
-                                .snapshot
-                                .as_ref()
-                                .is_none_or(|snapshot| snapshot.last_sample != last)
-                        {
-                            this.snapshot = Some(Snapshot::new(data, last));
-                            this.filter_players(cx);
-                        }
+                    Ok(None) => ReadStatus::Available,
+                    Ok(Some((revision, snapshot))) => {
+                        this.revision = revision;
+                        this.snapshot = Some(snapshot);
+                        this.filter_players(cx);
                         ReadStatus::Available
-                    }
-                    Ok(_) => {
-                        ReadStatus::Failed("The analytics file is missing its overview.".into())
                     }
                     Err(error) if error == "no-data" => ReadStatus::Missing,
                     Err(error) => ReadStatus::Failed(error),
@@ -417,7 +423,7 @@ impl Render for Analytics {
                 let (title, detail) = if !self.supported {
                     (
                         "Not supported",
-                        "Analytics works with Paper and Purpur servers.",
+                        "Analytics works with Paper, Purpur and Cardboard servers.",
                     )
                 } else if !self.enabled {
                     ("Analytics is off", "Turn it on in the server's settings.")
