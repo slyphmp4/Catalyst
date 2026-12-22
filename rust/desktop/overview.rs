@@ -269,7 +269,7 @@ impl Overview {
     }
 
     pub fn start(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.record["eulaAccepted"] != false {
+        if self.record["framework"] == "Velocity" || self.record["eulaAccepted"] != false {
             self.mutate("startServerWithSharing", json!([self.id]), w, cx);
             return;
         }
@@ -363,6 +363,14 @@ impl Overview {
     }
 
     fn port(&self) -> u16 {
+        if self.record["framework"] == "Velocity" {
+            return self
+                .props
+                .as_array()
+                .and_then(|a| a.iter().find(|p| p["key"] == "bind"))
+                .and_then(|p| text(p, "value").rsplit_once(':')?.1.parse().ok())
+                .unwrap_or(25577);
+        }
         self.props
             .as_array()
             .and_then(|items| items.iter().find(|item| text(item, "key") == "server-port"))

@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
 
-const RELEASES: &str = "https://github.com/leifiyoo/catalyst/releases";
-const FEED: &str = "https://github.com/leifiyoo/catalyst/releases/latest/download/latest.json";
+const RELEASES: &str = "https://github.com/slyphmp4/Catalyst/releases";
+const FEED: &str = "https://github.com/slyphmp4/Catalyst/releases/latest/download/latest.json";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const UPDATE_AVAILABLE: i32 = 10;
 

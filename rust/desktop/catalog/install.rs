@@ -111,7 +111,11 @@ impl Installer {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.builds = None;
         self.failure = None;
-        let args = json!([self.project.id, self.server.loader, self.server.version]);
+        let args = json!([
+            self.project.id,
+            self.server.loader,
+            (self.server.loader != "velocity").then_some(&self.server.version)
+        ]);
         run(
             self.app.clone(),
             "listModrinthVersions",
@@ -421,12 +425,15 @@ impl Render for Installer {
 }
 
 fn compatible(version: &Value, server: &Server) -> bool {
-    rows(&version["gameVersions"])
-        .iter()
-        .any(|game| game.as_str() == Some(server.version.as_str()))
-        && rows(&version["loaders"])
+    (server.loader == "velocity"
+        || rows(&version["gameVersions"])
             .iter()
-            .any(|loader| loader.as_str() == Some(server.loader))
+            .any(|game| game.as_str() == Some(server.version.as_str())))
+        && rows(&version["loaders"]).iter().any(|loader| {
+            loader.as_str() == Some(server.loader)
+                || server.loader == "cardboard"
+                    && matches!(loader.as_str(), Some("paper" | "spigot" | "bukkit"))
+        })
 }
 
 fn build_label(version: &Value, recommended: bool) -> String {

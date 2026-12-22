@@ -69,7 +69,11 @@ impl Editor {
                                 .w_full()
                                 .justify_between()
                                 .gap_3()
-                                .child(typography(TypeRole::Label).child(option))
+                                .child(typography(TypeRole::Label).child(match option {
+                                    "Cardboard" => "Cardboard  ·  Fabric + Plugins",
+                                    "Velocity" => "Velocity  ·  Proxy",
+                                    _ => option,
+                                }))
                                 .when(selected, |el| {
                                     el.child(Icon::new(IconName::Check).text_color(p.text))
                                 }),
@@ -88,6 +92,20 @@ impl Editor {
                 self.version(cx)
                     .err()
                     .map(|problem| message(problem, p.danger)),
+            );
+        }
+        if create.software == "Velocity" {
+            body = body.child(
+                Checkbox::new("proxy-snapshots")
+                    .label("Show snapshots")
+                    .checked(create.snapshots)
+                    .on_change(cx.listener(|this, checked, w, cx| {
+                        if let Some(c) = &mut this.create {
+                            c.snapshots = *checked;
+                            c.version.update(cx, |v, cx| v.set_value("", w, cx));
+                        }
+                        this.load_versions(w, cx)
+                    })),
             );
         }
         match &create.catalog {
@@ -146,6 +164,9 @@ impl Editor {
                                 )
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     if let Some(create) = &mut this.create {
+                                        create.loader = "stable".into();
+                                        create.loaders.clear();
+                                        create.proxy = None;
                                         create.version.update(cx, |state, cx| {
                                             state.set_value(version.as_str(), w, cx)
                                         });
@@ -208,7 +229,21 @@ impl Editor {
             .gap(px(Metrics::GRID_GUTTER))
             .child(self.name_field(p, cx))
             .child(memory)
-            .child(
+            .when(create.software=="Fabric",|el|el.child(row().child(crate::desktop::platforms::loader_menu(&create.loader,&create.loaders,self.busy,cx,|this,s|{if let Some(c)=&mut this.create{c.loader=s;}}))))
+            .when(create.software=="Cardboard",|el|el.child(message("Cardboard and Fabric API are managed together. Mods and plugins have separate catalogs.",p.muted)))
+            .when(create.software=="Velocity",|el|el.child(message("The proxy starts on a local port. Link game servers in Network.",p.muted)))
+            .when(!create.proxies.is_empty(),|el|{
+                let mut candidates=row().flex_wrap().gap_1();
+                for (i,s) in create.proxies.iter().enumerate(){
+                    let id=text(s,"id").to_owned();
+                    let selected=create.proxy.as_ref()==Some(&id);
+                    candidates=candidates.child(Checkbox::new(("proxy",i)).label(format!("Link to {}",text(s,"name"))).checked(selected).disabled(self.busy).on_change(cx.listener(move|this,checked:&bool,_,cx|{
+                        if let Some(c)=&mut this.create{c.proxy=checked.then(||id.clone());}cx.notify();
+                    })));
+                }
+                el.child(candidates)
+            })
+            .when(create.software!="Velocity",|el|el.child(
                 row()
                     .gap_2()
                     .child(
@@ -232,8 +267,8 @@ impl Editor {
                             .child(typography(TypeRole::Subhead).child("Read"))
                             .on_click(|_, _, cx| cx.open_url("https://www.minecraft.net/eula")),
                     ),
-            )
-            .when(matches!(create.software, "Paper" | "Purpur"), |el| {
+            ))
+            .when(matches!(create.software, "Paper" | "Purpur"|"Cardboard"), |el| {
                 el.child(
                     Checkbox::new("fleet-enable-analytics")
                         .checked(create.analytics)
@@ -373,7 +408,7 @@ impl Render for Editor {
         let ready=match step {
             Some(Step::Software)=>true,
             Some(Step::Version)=>self.version(cx).is_ok(),
-            Some(Step::Setup)=>self.name(cx).is_ok() && self.create.as_ref().is_some_and(|create| create.eula &&
+            Some(Step::Setup)=>self.name(cx).is_ok() && self.create.as_ref().is_some_and(|create| (create.eula||create.software=="Velocity") &&
                 matches!(create.limit,Load::Ready(max) if create.ram.read(cx).value().trim().parse::<u64>().is_ok_and(|value|(512..=max).contains(&value)))),
             None=>matches!(self.operation,Operation::Delete(..)) || self.name(cx).is_ok(),
         };

@@ -7,12 +7,12 @@ use std::{fs::File, io::Read, path::Path, time::Duration};
 
 const PAPER: &str = "https://fill.papermc.io/v3/projects/paper";
 const PURPUR: &str = "https://api.purpurmc.org/v2/purpur";
-const VANILLA: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const FABRIC: &str = "https://meta.fabricmc.net/v2";
+pub(super) const VANILLA: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+pub(super) const FABRIC: &str = "https://meta.fabricmc.net/v2";
 const USER_AGENT: &str = concat!(
     "Catalyst/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/leifiyoo/catalyst)"
+    " (https://github.com/slyphmp4/Catalyst)"
 );
 
 const CALENDAR: &[&str] = &["26.4.1", "26.4", "26.3", "26.2", "26.1.2", "26.1.1"];
@@ -31,6 +31,8 @@ pub(super) enum Framework {
     Purpur,
     Vanilla,
     Fabric,
+    Cardboard,
+    Velocity,
 }
 
 impl Framework {
@@ -39,17 +41,38 @@ impl Framework {
             "Paper" => Ok(Self::Paper),
             "Purpur" => Ok(Self::Purpur),
             "Vanilla" => Ok(Self::Vanilla),
+            "Velocity" => Ok(Self::Velocity),
+            "Cardboard" => Ok(Self::Cardboard),
             "Fabric" => Ok(Self::Fabric),
             _ => bail!("Unsupported framework: {value}"),
         }
     }
 
     pub(super) fn supports_plugins(self) -> bool {
-        matches!(self, Self::Paper | Self::Purpur)
+        matches!(self, Self::Paper | Self::Purpur | Self::Cardboard)
     }
 
-    pub(super) fn list_versions(self, app: &App) -> Vec<String> {
-        self.online_versions(app).unwrap_or_else(|_| {
+    pub(super) fn list_versions(self, app: &App, snapshots: bool) -> Result<Vec<String>> {
+        if self == Self::Velocity {
+            let data = metadata(app, VELOCITY)?;
+            let mut list = data["versions"]
+                .as_object()
+                .context("Missing Velocity releases")?
+                .values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|s| Some((crate::velocity::version_key(s)?, s)))
+                .filter(|((stable, _), _)| *stable || snapshots)
+                .collect::<Vec<_>>();
+            list.sort_unstable_by(|a, b| b.cmp(a));
+            list.dedup();
+            return Ok(list.into_iter().map(|(_, s)| s.to_owned()).collect());
+        }
+        if self == Self::Cardboard {
+            return super::cardboard::versions(app);
+        }
+        Ok(self.online_versions(app).unwrap_or_else(|_| {
             CALENDAR
                 .iter()
                 .chain(LEGACY)
@@ -60,13 +83,14 @@ impl Framework {
                 })
                 .map(str::to_owned)
                 .collect()
-        })
+        }))
     }
 
     fn online_versions(self, app: &App) -> Result<Vec<String>> {
         let data = metadata(
             app,
             match self {
+                Self::Cardboard | Self::Velocity => bail!("Use the platform catalog"),
                 Self::Paper => PAPER,
                 Self::Purpur => PURPUR,
                 Self::Vanilla => VANILLA,
@@ -74,6 +98,7 @@ impl Framework {
             },
         )?;
         let mut versions = match self {
+            Self::Cardboard | Self::Velocity => bail!("Use the platform catalog"),
             Self::Paper => data["versions"]
                 .as_object()
                 .context("Paper versions are missing")?
@@ -112,9 +137,11 @@ impl Framework {
             .collect())
     }
 
-    pub(super) fn resolve(self, app: &App, version: &str) -> Result<Download> {
+    pub(super) fn resolve(self, app: &App, version: &str, selection: &str) -> Result<Download> {
         let version = path_segment(version)?;
         match self {
+            Self::Velocity => velocity_download(app, version),
+            Self::Cardboard => bail!("Use the managed Cardboard installer"),
             Self::Paper => {
                 let data = metadata(app, &format!("{PAPER}/versions/{version}/builds"))?;
                 let build = array(&data)?
@@ -154,7 +181,7 @@ impl Framework {
             }
             Self::Fabric => {
                 let (loader, installer) = (
-                    fabric_stable(app, "loader")?,
+                    super::fabric::resolve_loader(app, version, selection)?,
                     fabric_stable(app, "installer")?,
                 );
                 Ok(Download {
@@ -171,7 +198,7 @@ impl Framework {
     }
 }
 
-fn path_segment(value: &str) -> Result<&str> {
+pub(super) fn path_segment(value: &str) -> Result<&str> {
     ensure!(
         !value.is_empty()
             && value.len() <= 64
@@ -185,7 +212,7 @@ fn path_segment(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-fn release_key(version: &str) -> Option<[u32; 3]> {
+pub(crate) fn release_key(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
@@ -196,13 +223,13 @@ fn release_key(version: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some([major, minor, patch])
 }
 
-fn metadata(app: &App, url: &str) -> Result<Value> {
+pub(super) fn metadata(app: &App, url: &str) -> Result<Value> {
     https(url)?;
     app.http
         .get(url)
         .header("Accept", "application/json")
         .header("User-Agent", USER_AGENT)
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(30))
         .send()?
         .error_for_status()?
         .json()
@@ -221,7 +248,7 @@ fn text(value: &Value) -> Result<&str> {
         .context("Expected text in Minecraft metadata")
 }
 
-fn fabric_stable(app: &App, component: &str) -> Result<String> {
+pub(super) fn fabric_stable(app: &App, component: &str) -> Result<String> {
     let data = metadata(app, &format!("{FABRIC}/versions/{component}"))?;
     let version = array(&data)?
         .iter()
@@ -239,13 +266,13 @@ pub(super) fn https(url: &str) -> Result<()> {
 }
 
 pub(super) struct Download {
-    url: String,
+    pub(super) url: String,
     pub(super) jar_file: String,
     checksum: Option<Checksum>,
 }
 
 impl Download {
-    fn server_jar(url: String) -> Self {
+    pub(super) fn server_jar(url: String) -> Self {
         Self {
             url,
             jar_file: "server.jar".into(),
@@ -260,7 +287,22 @@ impl Download {
         progress: impl FnMut(u64, Option<u64>),
     ) -> Result<()> {
         https(&self.url)?;
-        util::download(app, &self.url, path, progress)?;
+        if self.jar_file == "velocity.jar" || self.url.starts_with(FABRIC) {
+            let response = app
+                .http
+                .get(&self.url)
+                .header("User-Agent", USER_AGENT)
+                .send()?
+                .error_for_status()?;
+            ensure!(
+                response.url().as_str() == self.url,
+                "Unexpected launcher redirect"
+            );
+            util::limited_download(response, path, 128 * 1024 * 1024, progress)?;
+            zip::ZipArchive::new(File::open(path)?).context("Invalid server JAR")?;
+        } else {
+            util::download(app, &self.url, path, progress)?;
+        }
         if let Some(checksum) = &self.checksum {
             checksum.verify(path)?;
         }
@@ -298,4 +340,44 @@ pub(super) fn verify_digest<D: Digest>(path: &Path, expected: &str, name: &str) 
         "Download integrity check failed ({name})"
     );
     Ok(())
+}
+
+const VELOCITY: &str = "https://fill.papermc.io/v3/projects/velocity";
+fn velocity_download(app: &App, version: &str) -> Result<Download> {
+    let (stable, _) =
+        crate::velocity::version_key(version).context("Unsupported Velocity release")?;
+    let data = metadata(app, &format!("{VELOCITY}/versions/{version}/builds"))?;
+    let build = array(&data)?
+        .iter()
+        .filter(|v| {
+            matches!(v["channel"].as_str(), Some("STABLE" | "RECOMMENDED"))
+                || !stable
+                    && matches!(
+                        v["channel"].as_str(),
+                        Some("ALPHA" | "BETA" | "EXPERIMENTAL" | "UNSTABLE")
+                    )
+        })
+        .filter(|v| {
+            v["downloads"]["server:default"].is_object()
+                || v["downloads"]["proxy:default"].is_object()
+        })
+        .max_by_key(|v| v["id"].as_u64())
+        .context("No suitable Velocity build")?;
+    let d = &build["downloads"];
+    let file = d.get("server:default").unwrap_or(&d["proxy:default"]);
+    let name = path_segment(text(&file["name"])?)?;
+    let hash = text(&file["checksums"]["sha256"])?.to_ascii_lowercase();
+    let url = format!("https://fill-data.papermc.io/v1/objects/{hash}/{name}");
+    ensure!(
+        name.ends_with(".jar")
+            && hash.len() == 64
+            && hash.bytes().all(|c| c.is_ascii_hexdigit())
+            && file["url"] == url,
+        "Unexpected Velocity artifact"
+    );
+    Ok(Download {
+        jar_file: "velocity.jar".into(),
+        url,
+        checksum: Some(Checksum::Sha256(hash)),
+    })
 }

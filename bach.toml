@@ -5,9 +5,9 @@
 [app]
 name = "Catalyst"
 version = "2.0.0"
-publisher = "leifiyoo"
+publisher = "slyphmp4"
 description = "A desktop manager for Minecraft servers."
-website = "https://github.com/leifiyoo/catalyst"
+website = "https://github.com/slyphmp4/Catalyst"
 # The program to start, inside the files folder below.
 executable = "catalyst.exe"
 # The setup file's icon (the same icon as the app).
@@ -19,7 +19,7 @@ source = "dist/native"
 
 [updates]
 # Installed copies check this repo's GitHub releases and update themselves.
-github = "leifiyoo/catalyst"
+github = "slyphmp4/Catalyst"
 auto = true
 
 [installer]

@@ -16,8 +16,8 @@ use super::{
 };
 use crate::desktop::design::{Metrics, TypeRole, capsule, scroll, text, typography};
 
-const PROJECT: &str = "https://github.com/leifiyoo/catalyst";
-const RELEASES: &str = "https://github.com/leifiyoo/catalyst/releases";
+const PROJECT: &str = "https://github.com/slyphmp4/Catalyst";
+const RELEASES: &str = "https://github.com/slyphmp4/Catalyst/releases";
 const LICENSES: [(&str, &str, &str); 4] = [
     (
         "catalyst-license",
@@ -163,7 +163,7 @@ impl Preferences {
             .update
             .as_ref()
             .map(|release| text(release, "releaseUrl"))
-            .filter(|url| url.starts_with("https://github.com/leifiyoo/catalyst/releases/"))
+            .filter(|url| url.starts_with("https://github.com/slyphmp4/Catalyst/releases/"))
             .unwrap_or(RELEASES)
             .to_owned();
         self.open_about_link(&url, dismiss_notice, window, cx);

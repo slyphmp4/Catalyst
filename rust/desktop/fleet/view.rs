@@ -22,6 +22,11 @@ impl Fleet {
             ),
             None => format!("{framework} {version}"),
         };
+        let metadata = if let Some(alias) = record["proxyLink"]["alias"].as_str() {
+            format!("{metadata}   ↗  {alias}")
+        } else {
+            metadata
+        };
         let status_color = match status {
             "Online" => p.positive,
             "Starting" | "Stopping" | "Restarting" => p.warning,
@@ -74,7 +79,7 @@ impl Fleet {
                             )
                             .child(
                                 column()
-                                    .items_end()
+                                    .items_center()
                                     .flex_shrink_0()
                                     .child(
                                         row()

@@ -294,6 +294,11 @@ impl Desktop {
             Tab::Files => server.files.clone().into_any_element(),
             Tab::Properties => server.properties.clone().into_any_element(),
             Tab::Settings => server.admin.clone().into_any_element(),
+            Tab::Network => self.network_panel(server, record, cx).into_any_element(),
+            Tab::Plugins => server.plugins.as_ref().map_or_else(
+                || div().into_any_element(),
+                |v| v.clone().into_any_element(),
+            ),
             Tab::Content => server.catalog.as_ref().map_or_else(
                 || div().into_any_element(),
                 |v| v.clone().into_any_element(),
@@ -354,31 +359,48 @@ impl Desktop {
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(p.border)
-                    .children(TABS.map(|(tab, label)| {
-                        let selected = server.tab == tab;
-                        Button::new(("server-tab", tab as usize))
-                            .ghost()
-                            .label(label)
-                            .aria_selected(selected)
-                            .rounded_none()
-                            .flex_1()
-                            .h(px(Metrics::NAV_HEIGHT))
-                            .text_size(px(15.))
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(p.background.opacity(0.))
-                                    .hover(p.background.opacity(0.))
-                                    .active(p.background.opacity(0.)),
-                            )
-                            .text_color(if selected { p.text } else { p.tertiary })
-                            .border_b_2()
-                            .border_color(if selected {
-                                p.text
-                            } else {
-                                transparent_black()
+                    .children(
+                        TABS.into_iter()
+                            .filter(|(tab, _)| match tab {
+                                Tab::Network => record["framework"] == "Velocity",
+                                Tab::Plugins => record["framework"] == "Cardboard",
+                                Tab::Analytics => record["framework"] != "Velocity",
+                                Tab::Content => record["framework"] != "Vanilla",
+                                _ => true,
                             })
-                            .on_click(cx.listener(move |this, _, w, cx| this.tab(tab, w, cx)))
-                    })),
+                            .map(|(tab, label)| {
+                                let label = match (tab, text(record, "framework")) {
+                                    (Tab::Content, "Velocity") => "Plugins",
+                                    (Tab::Content, "Cardboard") => "Mods",
+                                    _ => label,
+                                };
+                                let selected = server.tab == tab;
+                                Button::new(("server-tab", tab as usize))
+                                    .ghost()
+                                    .label(label)
+                                    .aria_selected(selected)
+                                    .rounded_none()
+                                    .flex_1()
+                                    .h(px(Metrics::NAV_HEIGHT))
+                                    .text_size(px(15.))
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .color(p.background.opacity(0.))
+                                            .hover(p.background.opacity(0.))
+                                            .active(p.background.opacity(0.)),
+                                    )
+                                    .text_color(if selected { p.text } else { p.tertiary })
+                                    .border_b_2()
+                                    .border_color(if selected {
+                                        p.text
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .on_click(
+                                        cx.listener(move |this, _, w, cx| this.tab(tab, w, cx)),
+                                    )
+                            }),
+                    ),
             )
             .child(
                 column()

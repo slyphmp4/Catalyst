@@ -1,3 +1,39 @@
+pub(super) fn proxy_players(raw: &str) -> Option<usize> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^\[[^\r\n]+\bINFO\]: (\d+) players? (?:is|are) currently connected to the proxy\.$",
+        )
+        .unwrap()
+    });
+    RE.captures(raw)?[1].parse().ok()
+}
+pub(super) fn tick_line(message: &str) -> bool {
+    let s = message.strip_prefix("System chat: ").unwrap_or(message);
+    [
+        "Target tick rate:",
+        "The game is ",
+        "Average time per tick:",
+        "Percentiles:",
+    ]
+    .iter()
+    .any(|p| s.starts_with(p))
+}
+pub(super) fn tick_feedback(message: &str, paused: &mut bool) -> Option<f64> {
+    let s = message.strip_prefix("System chat: ").unwrap_or(message);
+    if s.starts_with("The game is ") {
+        *paused = s.starts_with("The game is frozen") || s.starts_with("The game is sprinting")
+    }
+    if *paused {
+        return None;
+    }
+    static AVG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^Average time per tick:\s*(\d+(?:[.,]\d+)?)\s*ms\s*\(Target:\s*(\d+(?:[.,]\d+)?)\s*ms\)\s*$").unwrap()
+    });
+    let caps = AVG.captures(s)?;
+    let tick: f64 = caps[1].replace(',', ".").parse().ok()?;
+    let target: f64 = caps[2].replace(',', ".").parse().ok()?;
+    (target >= 0.1 && tick.is_finite() && target.is_finite()).then(|| 1000. / tick.max(target))
+}
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -30,8 +66,14 @@ pub(super) fn console_lines(
 }
 
 pub(super) fn message(line: &str) -> &str {
-    line.split_once("]: ")
-        .map_or(line, |(_, text)| text)
+    static PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\[[^\r\n]*?\b(?:INFO|WARN|ERROR)\](?::\s*|\s+)").unwrap());
+    let line = PREFIX
+        .find(line)
+        .map_or(line, |m| &line[m.end()..])
+        .trim_start();
+    line.strip_prefix("(Minecraft)")
+        .unwrap_or(line)
         .trim_start()
 }
 

@@ -146,6 +146,9 @@ impl Properties {
                 this.saving = false;
                 match result {
                     Ok(_) => {
+                        if this.proxy {
+                            this.refresh_pending = true;
+                        }
                         if let Some(rows) = &mut this.rows {
                             for (row, line) in rows.iter_mut().zip(lines) {
                                 if line.comment.is_none() {

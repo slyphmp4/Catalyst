@@ -12,6 +12,19 @@ impl Admin {
         if !self.settings.disk.requested && !self.mutating() {
             self.refresh_disk(window, cx);
         }
+        if self.server["framework"] == "Fabric" && self.settings.loaders.is_none() {
+            self.settings.loaders = Some(vec![]);
+            self.request(
+                "listFabricLoaders",
+                json!([self.server["version"]]),
+                window,
+                cx,
+                |this, res, _, _| match crate::desktop::platforms::versions(res) {
+                    Ok(items) => this.settings.loaders = Some(items),
+                    Err(e) => this.settings.config_feedback = Feedback::Error(e),
+                },
+            );
+        }
         let s = &self.settings;
         let busy = self.mutating();
         let locked = s.saving || busy;
@@ -104,8 +117,10 @@ impl Admin {
             ]
             .into_iter()
             .chain(
-                (matches!(text(&self.server, "framework"), "Paper" | "Purpur")
-                    || s.baseline.analytics)
+                (matches!(
+                    text(&self.server, "framework"),
+                    "Paper" | "Purpur" | "Cardboard"
+                ) || s.baseline.analytics)
                     .then(|| {
                         list_row(
                             "Analytics",
@@ -166,6 +181,58 @@ impl Admin {
             ),
             cx,
         )];
+        if matches!(text(&self.server, "framework"), "Fabric" | "Cardboard") {
+            let hybrid = self.server["framework"] == "Cardboard";
+            let disabled = locked || !self.stopped() || dirty;
+            let info_text = if hybrid {
+                format!(
+                    "{} · Fabric API {} · Loader {}",
+                    text(&self.server["cardboard"], "version"),
+                    text(&self.server["cardboard"], "api"),
+                    text(&self.server, "fabricLoaderVersion")
+                )
+            } else {
+                format!("Installed {}", text(&self.server, "fabricLoaderVersion"))
+            };
+            let controls = row()
+                .gap_1()
+                .flex_wrap()
+                .when(!hybrid, |r| {
+                    r.child(crate::desktop::platforms::loader_menu(
+                        &s.loader,
+                        s.loaders.as_deref().unwrap_or_default(),
+                        disabled,
+                        cx,
+                        |this, v| this.settings.loader = v,
+                    ))
+                })
+                .child(
+                    soft_capsule("platform-update", cx)
+                        .label(if hybrid { "Update" } else { "Apply" })
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _, w, cx| this.change_platform(false, w, cx))),
+                )
+                .when(
+                    self.server["cardboard"]["rollback"].is_string()
+                        || self.server["loaderRollback"] == true,
+                    |r| {
+                        r.child(
+                            soft_capsule("platform-rollback", cx)
+                                .label("Roll back")
+                                .disabled(disabled)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.change_platform(true, w, cx)),
+                                ),
+                        )
+                    },
+                );
+            info.push(list_row(
+                if hybrid { "Cardboard" } else { "Fabric Loader" },
+                hint(info_text),
+                controls,
+                cx,
+            ));
+        }
         if !created.is_empty() {
             info.push(list_row(
                 "Created",

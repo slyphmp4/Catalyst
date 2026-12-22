@@ -240,6 +240,7 @@ pub struct Properties {
     app: Arc<App>,
     id: String,
     online: bool,
+    proxy: bool,
     page: Page,
     search: Entity<InputState>,
     rows: Option<Vec<Property>>,
@@ -288,6 +289,7 @@ impl Properties {
             app,
             id: text(server, "id").into(),
             online: text(server, "status") == "Online",
+            proxy: server["framework"] == "Velocity",
             page: Page::Properties,
             search,
             rows: None,
@@ -373,7 +375,8 @@ impl Render for Properties {
             .size_full()
             .min_h_0()
             .gap(px(Metrics::HEADER_GAP))
-            .child({
+            .when(self.proxy,|el|el.child(muted("velocity.toml · Stop the proxy to save changes. Routes are managed in Network.",cx)))
+            .when(!self.proxy,|el|el.child({
                 let target = cx.weak_entity();
                 segmented(
                     "properties-pages",
@@ -392,7 +395,7 @@ impl Render for Properties {
                     window,
                     cx,
                 )
-            })
+            }))
             .child(faded(
                 scroll(format!("properties-content-{}", self.page.title()))
                     .pt(px(6.))

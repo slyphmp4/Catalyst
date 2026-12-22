@@ -25,7 +25,14 @@ use super::super::{
     run,
 };
 
-const SOFTWARE: [&str; 5] = ["Paper", "Purpur", "Fabric", "Forge", "Vanilla"];
+const SOFTWARE: [&str; 6] = [
+    "Paper",
+    "Purpur",
+    "Fabric",
+    "Cardboard",
+    "Velocity",
+    "Vanilla",
+];
 
 pub(super) enum Operation {
     Create,
@@ -116,6 +123,11 @@ struct Create {
     ram: Entity<InputState>,
     catalog: Load<Vec<String>>,
     catalog_request: u64,
+    snapshots: bool,
+    loader: String,
+    loaders: Vec<String>,
+    proxy: Option<String>,
+    proxies: Vec<Value>,
     limit: Load<u64>,
     analytics: bool,
     eula: bool,
@@ -178,6 +190,11 @@ impl Editor {
                     ram,
                     catalog: Load::Loading,
                     catalog_request: 0,
+                    snapshots: false,
+                    loader: "stable".into(),
+                    loaders: vec![],
+                    proxy: None,
+                    proxies: vec![],
                     limit: Load::Loading,
                     analytics: true,
                     eula: false,
@@ -279,7 +296,47 @@ impl Editor {
         match step {
             Step::Software => create.software_focus.focus(window, cx),
             Step::Version => self.focus_field(Field::Version, window, cx),
-            Step::Setup => self.focus_field(Field::Name, window, cx),
+            Step::Setup => {
+                let game = create.version.read(cx).value().trim().to_owned();
+                let request = create.catalog_request;
+                let fabric = create.software == "Fabric";
+                if fabric || matches!(create.software, "Paper" | "Purpur") {
+                    let action = if fabric {
+                        "listFabricLoaders"
+                    } else {
+                        "getServers"
+                    };
+                    run(
+                        self.app.clone(),
+                        action,
+                        json!([game]),
+                        window,
+                        cx,
+                        move |this, result, _, cx| {
+                            if let Some(c) = &mut this.create
+                                && request == c.catalog_request
+                                && c.version.read(cx).value().trim() == game
+                            {
+                                if fabric {
+                                    match crate::desktop::platforms::versions(result) {
+                                        Ok(v) => c.loaders = v,
+                                        Err(e) => this.problem = Some(e),
+                                    }
+                                } else if let Ok(Value::Array(rows)) = result {
+                                    c.proxies = rows
+                                        .into_iter()
+                                        .filter(|s| {
+                                            s["framework"] == "Velocity"
+                                                && matches!(text(s, "status"), "Idle" | "Offline")
+                                        })
+                                        .collect();
+                                }
+                            }
+                        },
+                    )
+                }
+                self.focus_field(Field::Name, window, cx);
+            }
         }
         cx.notify();
     }
@@ -329,7 +386,26 @@ impl Editor {
         if self.busy || software == "Forge" || create.software == software {
             return;
         }
+        if software == "Velocity" || create.software == "Velocity" {
+            create.ram.update(cx, |v, cx| {
+                v.set_value(
+                    if software == "Velocity" {
+                        "1024"
+                    } else {
+                        "4096"
+                    },
+                    window,
+                    cx,
+                )
+            });
+        }
         create.software = software;
+        create.loader = "stable".into();
+        create.loaders.clear();
+        create.proxy = None;
+        create.proxies.clear();
+        create.snapshots = false;
+        create.eula = false;
         create
             .query
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -351,7 +427,7 @@ impl Editor {
         run(
             self.app.clone(),
             "listMinecraftVersions",
-            json!([create.software]),
+            json!([create.software, create.snapshots]),
             window,
             cx,
             move |this, result, window, cx| {
@@ -440,6 +516,12 @@ impl Editor {
             .as_ref()
             .expect("create editor has create fields");
         let version = create.version.read(cx).value();
+        if create.software == "Velocity"
+            && !create.snapshots
+            && version.trim().ends_with("-SNAPSHOT")
+        {
+            return Err("Enable snapshots to choose a preview build.");
+        }
         if version.trim().is_empty() {
             Err("Enter a Minecraft version or choose one from the list.")
         } else {
@@ -484,7 +566,7 @@ impl Editor {
                     "createServer",
                     json!([{
                         "name": name, "framework": create.software, "version": version.trim(),
-                        "ramMB": ram, "enableAnalytics": create.analytics && matches!(create.software, "Paper" | "Purpur")
+                        "ramMB": ram,"fabricLoaderSelection":create.loader,"proxyId":create.proxy, "enableAnalytics": create.analytics && matches!(create.software, "Paper" | "Purpur"|"Cardboard")
                     }]),
                     format!("Created {name}."),
                 )
@@ -559,16 +641,20 @@ impl Editor {
                 match result {
                     Ok(data) => {
                         let message = if action == "createServer" {
-                            data["server"]["name"]
-                                .as_str()
-                                .map_or(message, |actual| format!("Created {actual}."))
+                            if let Some(warning) = data["server"]["linkWarning"].as_str() {
+                                format!("Created server. {warning}")
+                            } else {
+                                data["server"]["name"]
+                                    .as_str()
+                                    .map_or(message, |actual| format!("Created {actual}."))
+                            }
                         } else {
                             message
                         };
                         let accept = this
                             .create
                             .as_ref()
-                            .is_some_and(|create| create.eula)
+                            .is_some_and(|create| create.eula && create.software != "Velocity")
                             .then(|| data["server"]["id"].as_str().map(str::to_owned))
                             .flatten();
                         if let Some(id) = accept {

@@ -14,6 +14,7 @@ mod motion;
 mod navigation;
 mod overview;
 mod page_context;
+mod platforms;
 mod preferences;
 mod segmented;
 mod service;
@@ -61,14 +62,18 @@ enum Tab {
     #[default]
     Overview,
     Content,
+    Plugins,
+    Network,
     Files,
     Properties,
     Analytics,
     Settings,
 }
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Overview, "Overview"),
     (Tab::Content, "Content"),
+    (Tab::Plugins, "Plugins"),
+    (Tab::Network, "Network"),
     (Tab::Files, "Files"),
     (Tab::Properties, "Properties"),
     (Tab::Analytics, "Analytics"),
@@ -83,6 +88,9 @@ struct Server {
     properties: Entity<Properties>,
     admin: Entity<Admin>,
     catalog: Option<Entity<Catalog>>,
+    plugins: Option<Entity<Catalog>>,
+    network_busy: bool,
+    network_result: Option<Result<String, String>>,
     analytics: Option<Entity<Analytics>>,
 }
 impl Server {
@@ -107,6 +115,9 @@ impl Server {
             properties,
             admin,
             catalog: None,
+            plugins: None,
+            network_busy: false,
+            network_result: None,
             analytics: None,
         }
     }
@@ -116,7 +127,8 @@ impl Server {
             || self.admin.read(cx).dirty(cx)
     }
     fn mutating(&self, cx: &App) -> bool {
-        self.files.read(cx).mutating()
+        self.network_busy
+            || self.files.read(cx).mutating()
             || self.properties.read(cx).mutating()
             || self.admin.read(cx).mutating()
     }

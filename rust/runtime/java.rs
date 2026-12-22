@@ -1,3 +1,49 @@
+pub(super) fn resolve(app: &App, proxy: bool, version: &str, plugins: bool) -> Result<u32> {
+    if proxy {
+        return Ok(
+            if crate::velocity::version_key(version)
+                .context("Unsupported proxy")?
+                .1[0]
+                >= 4
+            {
+                25
+            } else {
+                21
+            },
+        );
+    }
+    let v = super::catalog::release_key(version).context("Invalid release")?;
+    let base = required(version, plugins);
+    if (v[0] == 26 && (1..=4).contains(&v[1])) || v[0] == 1 && v[1] <= 21 {
+        return Ok(base);
+    }
+    let metadata = super::catalog::metadata(app, super::catalog::VANILLA)?;
+    let row = metadata["versions"]
+        .as_array()
+        .context("Missing version manifest")?
+        .iter()
+        .find(|r| r["id"] == version)
+        .context("Unknown Minecraft version")?;
+    let url = row["url"].as_str().context("Missing game metadata URL")?;
+    ensure!(
+        url.starts_with("https://piston-meta.mojang.com/")
+            || url.starts_with("https://launchermeta.mojang.com/"),
+        "Unknown game metadata source"
+    );
+    use sha1::{Digest, Sha1};
+    let raw = app.http.get(url).send()?.error_for_status()?.bytes()?;
+    ensure!(
+        row["sha1"] == hex::encode(Sha1::digest(&raw)),
+        "Invalid game metadata checksum"
+    );
+    let meta: serde_json::Value = serde_json::from_slice(&raw)?;
+    ensure!(meta["id"] == version, "Unexpected release");
+    let major = meta["javaVersion"]["majorVersion"]
+        .as_u64()
+        .filter(|n| (8..=100).contains(n))
+        .context("Unknown Java requirement")?;
+    Ok(base.max(major as u32))
+}
 use super::catalog::verify_digest;
 use crate::{App, util};
 use anyhow::{Context, Result, bail, ensure};
@@ -246,20 +292,29 @@ fn install_managed(
     let contents = stage.path().join("extracted");
     fs::create_dir(&contents)?;
     let url = format!(
-        "https://api.adoptium.net/v3/binary/latest/{version}/ga/{platform}/{arch}/jdk/hotspot/normal/eclipse"
+        "https://api.adoptium.net/v3/assets/latest/{version}/hotspot?architecture={arch}&image_type=jdk&os={platform}&vendor=eclipse"
     );
+    let metadata = super::catalog::metadata(app, &url)?;
+    let package = &metadata[0]["binary"]["package"];
+    let checksum = package["checksum"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .context("Missing Adoptium SHA-256")?;
+    let link = package["link"]
+        .as_str()
+        .filter(|url| {
+            url.starts_with(&format!(
+                "https://github.com/adoptium/temurin{version}-binaries/releases/download/"
+            ))
+        })
+        .context("Unknown JDK source")?;
     progress(Stage::Downloading, 0.0, Some(0), Some(0));
     let response = app
         .http
-        .get(url)
+        .get(link)
         .timeout(Duration::from_secs(600))
         .send()?
         .error_for_status()?;
-    let checksum = ["x-checksum-sha256", "x-amz-meta-sha256"]
-        .into_iter()
-        .find_map(|header| response.headers().get(header))
-        .map(|v| v.to_str().map(str::to_owned))
-        .transpose()?;
     util::download_response(response, &archive, |bytes, total| {
         let percent = total.filter(|&total| total != 0).map_or(0.0, |total| {
             (100.0 * bytes as f64 / total as f64).min(100.0)
@@ -271,9 +326,7 @@ fn install_managed(
             Some(total.unwrap_or(0)),
         );
     })?;
-    if let Some(checksum) = checksum.filter(|v| !v.trim().is_empty()) {
-        verify_digest::<Sha256>(&archive, &checksum, "Java SHA-256")?;
-    }
+    verify_digest::<Sha256>(&archive, checksum, "Java SHA-256")?;
     progress(Stage::Extracting, 0.0, None, None);
     extract(&archive, &contents)?;
     let binary = java_binaries(&contents)
@@ -289,12 +342,21 @@ fn install_managed(
     );
     let relative = binary.strip_prefix(&contents)?;
     let target = runtimes.join(format!("java-{version}"));
-    match fs::remove_dir_all(&target) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+    let previous = stage.path().join("previous");
+    if target.try_exists()? {
+        fs::rename(&target, &previous)?;
     }
-    fs::rename(&contents, &target)?;
+    if let Err(e) = fs::rename(&contents, &target) {
+        if previous.try_exists()?
+            && let Err(restore) = fs::rename(&previous, &target)
+        {
+            bail!(
+                "Runtime replacement failed ({e}). Recovery required in {} ({restore})",
+                stage.keep().display()
+            );
+        }
+        return Err(e.into());
+    }
     progress(Stage::Extracting, 100.0, None, None);
     Ok(target.join(relative))
 }
@@ -445,5 +507,40 @@ mod tests {
         assert!(!compatible(17, 16));
         assert!(compatible(21, 17));
         assert!(!compatible(17, 21));
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+    #[test]
+    #[ignore = "Downloads verified Temurin 17 and 25 archives"]
+    fn temurin_extraction() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let app = App::new(d.path())?;
+        for version in [17, 25] {
+            let bin = install_managed(&app, version, |_, _, _, _| {})?;
+            assert_eq!(probe(&bin), Some(version));
+            assert!(discover(d.path()).iter().any(|j| j.path == bin));
+            eprintln!("Verified Temurin {version}");
+            if version == 25 {
+                let root = d.path().join("vanilla");
+                fs::create_dir(&root)?;
+                let asset =
+                    crate::runtime::catalog::Framework::Vanilla.resolve(&app, "26.4", "stable")?;
+                asset.fetch(&app, &root.join("server.jar"), |_, _| {})?;
+                let output = util::command(&bin)
+                    .args(["-Xmx512M", "-jar", "server.jar", "--initSettings", "nogui"])
+                    .current_dir(&root)
+                    .output()?;
+                ensure!(
+                    output.status.success()
+                        && root.join("server.properties").is_file()
+                        && fs::read_to_string(root.join("eula.txt"))?.contains("eula=false"),
+                    "Vanilla initialization failed"
+                );
+            }
+        }
+        Ok(())
     }
 }

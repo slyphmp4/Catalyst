@@ -107,6 +107,7 @@ pub(crate) fn file_name_is_safe(name: &str) -> bool {
 }
 
 pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
     let mut command = Command::new(program);
     #[cfg(windows)]
     {
@@ -134,9 +135,21 @@ pub fn download(
 pub fn download_response(
     response: reqwest::blocking::Response,
     dest: &Path,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<()> {
+    limited_download(response, dest, 2 * 1024 * 1024 * 1024, progress)
+}
+pub(crate) fn limited_download(
+    response: reqwest::blocking::Response,
+    dest: &Path,
+    limit: u64,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
     let mut response = response.error_for_status()?;
+    ensure!(
+        response.content_length().is_none_or(|x| x <= limit),
+        "Download is too large"
+    );
     let parent = dest
         .parent()
         .context("The download has no destination folder")?;
@@ -151,6 +164,10 @@ pub fn download_response(
         if read == 0 {
             break;
         }
+        ensure!(
+            written + read as u64 <= limit,
+            "Download exceeds the size limit"
+        );
         file.write_all(&buffer[..read])?;
         written += read as u64;
         progress(written, size);

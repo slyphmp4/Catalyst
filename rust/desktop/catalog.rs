@@ -60,7 +60,9 @@ impl Server {
         let framework = text(record, "framework");
         let (kind, loader) = match framework {
             "Paper" | "Purpur" => ("plugin", "paper"),
-            "Fabric" => ("mod", "fabric"),
+            "Cardboard" if record["catalogKind"] == "plugin" => ("plugin", "cardboard"),
+            "Cardboard" | "Fabric" => ("mod", "fabric"),
+            "Velocity" => ("plugin", "velocity"),
             "Forge" => ("mod", "forge"),
             _ => return None,
         };
@@ -259,7 +261,7 @@ impl Catalog {
         let args = json!([{
             "query": request.query, "projectType": server.kind,
             "loader": (request.filter != FILTERS[2]).then_some(server.loader),
-            "gameVersion": (request.filter == FILTERS[0]).then_some(&server.version),
+            "gameVersion": (server.loader!="velocity"&&request.filter == FILTERS[0]).then_some(&server.version),
             "limit": PAGE_SIZE, "offset": request.page * PAGE_SIZE, "sort": request.sort,
         }]);
         self.searching = true;

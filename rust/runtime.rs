@@ -1,5 +1,7 @@
-mod catalog;
+pub(crate) mod cardboard;
+pub(crate) mod catalog;
 mod create;
+pub(crate) mod fabric;
 mod java;
 mod parse;
 
@@ -124,6 +126,9 @@ struct State {
     stats: Option<Stats>,
     ready: bool,
     restart_requested: bool,
+    proxy: bool,
+    tick_query: bool,
+    tick_paused: bool,
     tps_disabled: bool,
     tps_continued: bool,
     poll_until: Option<Instant>,
@@ -150,6 +155,7 @@ impl State {
 struct Stats {
     server_id: String,
     tps: Option<f64>,
+    tps_estimated: bool,
     #[serde(rename = "memoryUsedMB")]
     memory_used_mb: Option<u64>,
     #[serde(rename = "memoryMaxMB")]
@@ -169,7 +175,7 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
     match action {
         "createServer" => create::call(app, &args[0]),
         "listMinecraftVersions" => Ok(json!(
-            catalog::Framework::parse(util::arg(args, 0)?)?.list_versions(app)
+            catalog::Framework::parse(util::arg(args, 0)?)?.list_versions(app, args[1] == true)?
         )),
         "discoverJava" => Ok(json!(java::discover(&app.root))),
         "getSystemInfo" => {
@@ -343,8 +349,10 @@ fn start_reserved(app: &Arc<App>, id: &str) -> Result<()> {
 
 fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     let record = app.server(id)?;
+    let proxy = record["framework"] == "Velocity";
+    crate::velocity::validate_start(app, id)?;
     ensure!(
-        record["eulaAccepted"].as_bool() != Some(false),
+        proxy || record["eulaAccepted"].as_bool() != Some(false),
         "Accept the Minecraft EULA before starting the server"
     );
     let folder = Path::new(
@@ -352,6 +360,10 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
             .as_str()
             .context("This server has no folder")?,
     );
+    crate::transaction::ready(folder)?;
+    if record["framework"] == "Cardboard" {
+        cardboard::verify(folder, &record)?;
+    }
     let jar = record["jarFile"]
         .as_str()
         .filter(|name| !name.is_empty())
@@ -369,27 +381,40 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         .as_f64()
         .context("Invalid server memory allocation")?
         .max(256.0) as u64;
-    let port = property(app, id, "server-port")
-        .and_then(|port| u16::try_from(port).ok())
-        .unwrap_or(25565);
+    let port = if proxy {
+        crate::velocity::connection(folder)?.0
+    } else {
+        property(app, id, "server-port")
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or(25565)
+    };
     // Minecraft only reports a taken port after a long startup; catch it up front.
     // The desktop recognises this sentence and offers to move the server.
     ensure!(
         std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(),
         "Port {port} is already in use by another server or program."
     );
-    let max_players = property(app, id, "max-players").unwrap_or_else(|| stored_capacity(&record));
-    let plugins = matches!(record["framework"].as_str(), Some("Paper" | "Purpur"));
+    let max_players = if proxy {
+        crate::velocity::connection(folder)?.1
+    } else {
+        property(app, id, "max-players").unwrap_or_else(|| stored_capacity(&record))
+    };
+    let plugins = matches!(
+        record["framework"].as_str(),
+        Some("Paper" | "Purpur" | "Cardboard")
+    );
     let custom_java = record["javaPath"].as_str().filter(|path| !path.is_empty());
     let executable = if let Some(path) = custom_java {
         path.into()
     } else {
-        let version = java::required(
+        let version = java::resolve(
+            app,
+            proxy,
             record["version"]
                 .as_str()
                 .context("Missing Minecraft version")?,
             plugins,
-        );
+        )?;
         {
             let state = instance.state.lock().unwrap();
             ensure!(
@@ -434,7 +459,11 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     }
     let mut command = util::command(&executable);
     command
-        .args(store::java_args(ram, jar))
+        .args(if proxy {
+            crate::velocity::args(ram, jar)
+        } else {
+            store::java_args(ram, jar)
+        })
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -452,10 +481,18 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     }
     log(app, id, "Starting server...", "system");
     state.input = child.stdin.take();
+    state.proxy = proxy;
+    state.tick_query = !plugins
+        && !proxy
+        && record["version"]
+            .as_str()
+            .and_then(catalog::release_key)
+            .is_some_and(|v| v >= [1, 20, 3]);
     state.phase = Phase::Running;
     state.stats = Some(Stats {
         server_id: id.to_owned(),
         tps: None,
+        tps_estimated: false,
         memory_used_mb: None,
         memory_max_mb: ram,
         online_players: Vec::new(),
@@ -579,9 +616,26 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
         changed = true;
     }
     let roster_changed = changed;
-    stats.player_count = stats.online_players.len();
+    let mut roster_changed = roster_changed;
+    if state.proxy {
+        if let Some(n) = parse::proxy_players(&line) {
+            roster_changed = stats.player_count != n;
+            stats.player_count = n;
+            changed |= roster_changed;
+        }
+    } else {
+        stats.player_count = stats.online_players.len();
+        if state.tick_query {
+            if let Some(rate) = parse::tick_feedback(message, &mut state.tick_paused) {
+                stats.tps = Some(rate);
+                stats.tps_estimated = true;
+                changed = true;
+            }
+        }
+    }
     if let Some(tps) = tps.filter(|value| value.is_finite()) {
         stats.tps = Some(tps);
+        stats.tps_estimated = false;
         changed = true;
     }
     state.tps_continued = tps.is_none() && parse::tps_header(message);
@@ -631,7 +685,9 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
     }
     let internal = state.poll_until.is_some_and(|until| now < until)
         && !state.show_stats_until.is_some_and(|until| now < until)
-        && parse::internal_stats(message, continuation && tps.is_some());
+        && (parse::internal_stats(message, continuation && tps.is_some())
+            || state.tick_query && parse::tick_line(message)
+            || state.proxy && parse::proxy_players(&line).is_some());
     if internal && parse::unknown_command(message) {
         state.tps_disabled = true;
     }
@@ -689,13 +745,28 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, pl
                         }
                     }
                 }
-                if now >= next_save && state.ready && state.backup == BackupSave::Idle {
+                if now >= next_save
+                    && !state.proxy
+                    && state.ready
+                    && state.backup == BackupSave::Idle
+                {
                     next_save = now + WORLD_SAVE_INTERVAL;
                     let _ = state.send(WORLD_SAVE);
                 }
                 if now >= next_stats {
                     next_stats = now + STATS_INTERVAL;
-                    if state.ready && plugins && !state.tps_disabled && state.send("tps").is_ok() {
+                    let probe = if state.proxy {
+                        "glist"
+                    } else if state.tick_query {
+                        "tick query"
+                    } else {
+                        "tps"
+                    };
+                    if state.ready
+                        && (plugins || state.tick_query || state.proxy)
+                        && !state.tps_disabled
+                        && state.send(probe).is_ok()
+                    {
                         state.poll_until = Some(now + Duration::from_secs(12));
                     }
                     publish_stats(app, &state);
@@ -803,7 +874,12 @@ fn stop_instance(app: &App, id: &str, instance: &Instance) -> Result<()> {
         Phase::Running => {
             let result = status(app, id, "Stopping", None, false);
             state.phase = Phase::Stopping(Instant::now() + STOP_TIMEOUT);
-            if state.send(STOP_COMMANDS).is_err() {
+            let cmd = if state.proxy {
+                "shutdown"
+            } else {
+                STOP_COMMANDS
+            };
+            if state.send(cmd).is_err() {
                 state.input = None;
             }
             instance.changed.notify_all();
@@ -853,7 +929,11 @@ fn open_tunnel(app: &Arc<App>, id: &str) {
             .and_then(|configured| configured.as_bool())
             == Some(true)
     };
-    if enabled && configured() && app.runtime.accepts_tunnel(id) {
+    if enabled
+        && configured()
+        && app.runtime.accepts_tunnel(id)
+        && matches!(crate::velocity::linked(app, id), Ok(false))
+    {
         let port = property(app, id, "server-port")
             .and_then(|port| u16::try_from(port).ok())
             .unwrap_or(25565);
@@ -918,6 +998,9 @@ pub(crate) fn flush_for_backup(app: &Arc<App>, id: &str) -> Result<()> {
         state.backup == BackupSave::Idle,
         "Server is already preparing a backup"
     );
+    if state.proxy {
+        return Ok(());
+    }
     state.send("save-off")?;
     state.backup = BackupSave::Disabling;
     state.backup_plain_save = false;

@@ -62,8 +62,21 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
             8.0,
             None,
         );
-        let asset = framework.resolve(app, version)?;
-        let java_version = java::required(version, plugin_server);
+        let proxy = framework == Framework::Velocity;
+        let hybrid = framework == Framework::Cardboard;
+        let java_version = java::resolve(app, proxy, version, plugin_server)?;
+        let asset = if hybrid {
+            None
+        } else {
+            Some(framework.resolve(
+                app,
+                version,
+                input["fabricLoaderSelection"].as_str().unwrap_or("stable"),
+            )?)
+        };
+        let jar = asset
+            .as_ref()
+            .map_or(super::cardboard::LAUNCHER, |a| &a.jar_file);
         progress(
             app,
             "setup-java",
@@ -113,43 +126,65 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
         progress(app, "downloading", &download_message, 20.0, None);
         let staging = directory.join(".server-download");
         let mut last_update = Instant::now();
-        asset.fetch(app, &staging, |bytes, total| {
-            if total != Some(bytes) && last_update.elapsed() < Duration::from_millis(100) {
-                return;
-            }
-            last_update = Instant::now();
-            let downloaded_mb = bytes as f64 / (1024.0 * 1024.0);
-            let (percent, detail) = match total.filter(|&total| total != 0) {
-                Some(total) => {
-                    let percent = (100.0 * bytes as f64 / total as f64).min(100.0);
-                    let total_mb = total as f64 / (1024.0 * 1024.0);
-                    (
-                        percent,
-                        format!("{percent:.0}% ({downloaded_mb:.1} / {total_mb:.1} MB)"),
-                    )
+        if let Some(asset) = &asset {
+            asset.fetch(app, &staging, |bytes, total| {
+                if total != Some(bytes) && last_update.elapsed() < Duration::from_millis(100) {
+                    return;
                 }
-                None => (
-                    (downloaded_mb * 2.0).min(99.0),
-                    format!("{downloaded_mb:.1} MB"),
-                ),
-            };
+                last_update = Instant::now();
+                let downloaded_mb = bytes as f64 / (1024.0 * 1024.0);
+                let (percent, detail) = match total.filter(|&total| total != 0) {
+                    Some(total) => {
+                        let percent = (100.0 * bytes as f64 / total as f64).min(100.0);
+                        let total_mb = total as f64 / (1024.0 * 1024.0);
+                        (
+                            percent,
+                            format!("{percent:.0}% ({downloaded_mb:.1} / {total_mb:.1} MB)"),
+                        )
+                    }
+                    None => (
+                        (downloaded_mb * 2.0).min(99.0),
+                        format!("{downloaded_mb:.1} MB"),
+                    ),
+                };
+                progress(
+                    app,
+                    "downloading",
+                    &format!("{download_message} {detail}"),
+                    (20.0 + 0.7 * percent).round(),
+                    Some((bytes, total.unwrap_or(0))),
+                );
+            })?;
+
+            fs::rename(&staging, directory.join(jar))?;
+        } else {
             progress(
                 app,
                 "downloading",
-                &format!("{download_message} {detail}"),
-                (20.0 + 0.7 * percent).round(),
-                Some((bytes, total.unwrap_or(0))),
+                "Checking Cardboard, Fabric API and Loader…",
+                30.,
+                None,
             );
-        })?;
-
+            super::cardboard::create(app, &directory, version)?;
+        }
         progress(app, "writing-files", "Creating start.bat...", 90.0, None);
         fs::write(
             directory.join("start.bat"),
-            store::start_bat(ram, &asset.jar_file)?,
+            if proxy {
+                crate::velocity::script(ram)
+            } else {
+                store::start_bat(ram, jar)?
+            },
         )?;
         // Newer Minecraft versions turn the whitelist on by default, which locks
         // friends out of a fresh server. Minecraft fills in every other key.
-        fs::write(directory.join("server.properties"), "white-list=false\n")?;
+        let _lock = proxy.then(|| app.network.lock().unwrap());
+        if proxy {
+            let port = crate::velocity::available(app, 25577)?;
+            crate::velocity::initialize(&directory, &directory.join(jar), port)?;
+        } else {
+            fs::write(directory.join("server.properties"), "white-list=false\n")?;
+        }
         let id = Uuid::new_v4().to_string();
         if analytics {
             progress(
@@ -168,10 +203,10 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
                 );
             }
         }
-        let server = json!({
+        let mut server = json!({
             "id": id, "name": name, "framework": framework_name, "version": version,
             "ramMB": ram, "status": "Offline", "players": "0/20", "createdAt": util::now(),
-            "serverPath": directory, "eulaAccepted": false, "jarFile": asset.jar_file,
+            "serverPath": directory, "eulaAccepted": proxy, "jarFile": jar,
             "analyticsEnabled": analytics,
         });
         progress(
@@ -181,8 +216,33 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
             95.0,
             None,
         );
-        fs::rename(staging, directory.join(&asset.jar_file))?;
+        if proxy {
+            server["players"] = json!(format!("0/{}", crate::velocity::connection(&directory)?.1));
+        }
+        if hybrid {
+            super::cardboard::describe(&mut server);
+        }
+        if framework == Framework::Fabric
+            && let Some((loader, installer)) = super::fabric::loader_versions(jar)
+        {
+            server["fabricLoaderVersion"] = json!(loader);
+            server["fabricInstallerVersion"] = json!(installer);
+        }
         app.insert_server(server.clone())?;
+        if matches!(framework, Framework::Paper | Framework::Purpur)
+            && let Some(proxy_id) = input["proxyId"].as_str()
+        {
+            match crate::velocity::change(app, proxy_id, &json!({"backendId":id,"type":"attach"})) {
+                Ok(_) => {
+                    if let Ok(saved) = app.server(&id) {
+                        server = saved;
+                    }
+                }
+                Err(e) => {
+                    server["linkWarning"] = json!(format!("Could not link to Velocity. {e:#}"))
+                }
+            }
+        }
         Ok(server)
     })();
     if result.is_err() {

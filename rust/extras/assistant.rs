@@ -193,7 +193,7 @@ impl Settings {
     }
 
     fn save(&self, app: &App) -> Result<()> {
-        // The released Electron settings file stores apiKey as a string, without safeStorage.
+        // The legacy settings file stores apiKey as a string, without safeStorage.
         util::write_json(
             &app.root.join(SETTINGS),
             &json!({

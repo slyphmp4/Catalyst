@@ -38,6 +38,9 @@ pub fn run<T: 'static>(
                         "createServer"
                             | "importServer"
                             | "deleteServer"
+                            | "changeVelocityNetwork"
+                            | "applyCardboard"
+                            | "applyFabricLoader"
                             | "updateServerSettings"
                             | "setServerIcon"
                             | "clearServerIcon"
@@ -58,6 +61,7 @@ pub fn run<T: 'static>(
                     && matches!(
                         action,
                         "saveServerProperties"
+                            | "changeVelocityNetwork"
                             | "writeServerFile"
                             | "applyAiAssistantAction"
                             | "restoreBackup"

@@ -333,7 +333,7 @@ fn entry_path(server: &Path, entry: &Value) -> Result<PathBuf> {
     )
 }
 
-fn manifest(server: &Path) -> Result<(PathBuf, Vec<Value>)> {
+pub(crate) fn manifest(server: &Path) -> Result<(PathBuf, Vec<Value>)> {
     let path = util::safe_path(server, ".catalyst/modrinth.json")?;
     let entries = match fs::File::open(&path) {
         Ok(file) => serde_json::from_reader(file).context("Invalid Modrinth install manifest")?,
@@ -343,10 +343,13 @@ fn manifest(server: &Path) -> Result<(PathBuf, Vec<Value>)> {
     Ok((path, entries))
 }
 
-fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
+pub(crate) fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
     let url = Url::parse(text(file, "url").context("Missing Modrinth download URL")?)?;
     let allowed = |url: &Url| {
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        url.scheme() == "https"
+            && url.host_str() == Some("cdn.modrinth.com")
+            && url.username().is_empty()
+            && url.password().is_none()
     };
     anyhow::ensure!(allowed(&url), "Modrinth downloads must use HTTPS");
     let mut response = app.http.get(url).send()?.error_for_status()?;
@@ -357,6 +360,15 @@ fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
     let expected512 = text(&file["hashes"], "sha512")
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    anyhow::ensure!(
+        expected512.is_some_and(|s| s.len() == 128) || expected1.is_some_and(|s| s.len() == 40),
+        "Missing file digest"
+    );
+    let size = file["size"]
+        .as_u64()
+        .filter(|n| (1..=134217728).contains(n))
+        .context("Invalid JAR size")?;
+    let mut count = 0;
     let mut sha1 = expected1.map(|_| Sha1::new());
     let mut sha512 = expected512.map(|_| Sha512::new());
     let mut output = fs::File::create(dest)?;
@@ -366,6 +378,8 @@ fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
         if n == 0 {
             break;
         }
+        count += n as u64;
+        anyhow::ensure!(count <= size, "File exceeds declared size");
         let bytes = &buf[..n];
         if let Some(digest) = &mut sha1 {
             digest.update(bytes);
@@ -380,7 +394,10 @@ fn download(app: &App, file: &Value, dest: &Path) -> Result<()> {
     }) || sha512.zip(expected512).is_some_and(|(digest, expected)| {
         !hex::encode(digest.finalize()).eq_ignore_ascii_case(expected)
     });
-    anyhow::ensure!(!mismatch, "Download integrity check failed");
+    anyhow::ensure!(
+        count == size && !mismatch,
+        "Download integrity check failed"
+    );
     Ok(())
 }
 

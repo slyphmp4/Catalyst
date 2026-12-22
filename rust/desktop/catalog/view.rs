@@ -154,11 +154,9 @@ impl Render for Catalog {
         let p = Palette::of(cx);
         let root = column().size_full().min_h_0().gap(px(Metrics::GRID_GUTTER));
         if self.server.is_none() {
-            return root.child(
-                typography(TypeRole::Body)
-                    .text_color(p.muted)
-                    .child("Content is available for Paper, Purpur, Fabric and Forge."),
-            );
+            return root.child(typography(TypeRole::Body).text_color(p.muted).child(
+                "Content is available for Paper, Purpur, Fabric, Cardboard, Velocity and Forge.",
+            ));
         }
         if let Some(project) = &self.active {
             return root

@@ -296,7 +296,17 @@ fn observe_exit(app: &Arc<App>, server_id: String, id: u64) {
     });
 }
 
+pub(crate) fn reserved(app: &App, id: &str, port: u16) -> bool {
+    app.ngrok
+        .state
+        .lock()
+        .unwrap()
+        .tunnels
+        .iter()
+        .any(|(s, t)| s == id || t.port == port)
+}
 fn start(app: &Arc<App>, server_id: &str, port: u16) -> Result<String> {
+    let port = crate::velocity::tunnel_port(app, server_id, port)?;
     ensure!(port != 0, "Invalid port number");
     let path = config(app);
     let (id, mut output) = {

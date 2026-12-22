@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For security issues, [report privately](https://github.com/leifiyoo/catalyst/security/advisories/new).
+        For security issues, [report privately](https://github.com/slyphmp4/Catalyst/security/advisories/new).
 
   - type: checkboxes
     id: checks

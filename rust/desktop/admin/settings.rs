@@ -100,6 +100,8 @@ pub(super) struct Settings {
     java: Entity<InputState>,
     analytics: bool,
     saving: bool,
+    loader: String,
+    loaders: Option<Vec<String>>,
     choosing_java: bool,
     choosing_icon: bool,
     opening_folder: bool,
@@ -138,6 +140,8 @@ impl Settings {
             memory,
             java,
             saving: false,
+            loader: "stable".into(),
+            loaders: None,
             choosing_java: false,
             choosing_icon: false,
             opening_folder: false,
@@ -367,6 +371,51 @@ impl Admin {
                             Feedback::fail("open the Java file dialog", message)
                     }
                 }
+            },
+        );
+    }
+}
+
+impl Admin {
+    fn change_platform(&mut self, rollback: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self.can_change_files() {
+            self.settings.config_feedback = Feedback::Error(e.into());
+            cx.notify();
+            return;
+        }
+        let hybrid = self.server["framework"] == "Cardboard";
+        let action = if hybrid {
+            "applyCardboard"
+        } else {
+            "applyFabricLoader"
+        };
+        let choice = if rollback {
+            "rollback"
+        } else if hybrid {
+            "update"
+        } else {
+            &self.settings.loader
+        };
+        self.settings.saving = true;
+        self.settings.config_feedback = Feedback::Saved("Checking versions and installed mods…");
+        self.request(
+            action,
+            json!([self.id(), choice]),
+            w,
+            cx,
+            move |this, result, _, _| {
+                this.settings.saving = false;
+                this.settings.config_feedback = match result {
+                    Err(e) => Feedback::Error(e),
+                    Ok(v) if v["updated"] == false => Feedback::Saved("Already up to date."),
+                    Ok(v) if v["warnings"].as_array().is_some_and(|a| !a.is_empty()) => {
+                        Feedback::Error(format!(
+                            "Changes applied. Check mod recommendations: {}",
+                            v["warnings"]
+                        ))
+                    }
+                    Ok(_) => Feedback::Saved("Server components saved."),
+                };
             },
         );
     }

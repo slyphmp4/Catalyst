@@ -50,6 +50,14 @@ impl Desktop {
                         .catalog
                         .as_ref()
                         .map_or_else(String::new, |catalog| catalog.read(cx).describe()),
+                    Tab::Network => "Velocity proxy and managed server routes".into(),
+                    Tab::Plugins => server
+                        .plugins
+                        .as_ref()
+                        .map_or_else(String::new, |v| v.read(cx).describe()),
+                    Tab::Properties if record["framework"] == "Velocity" => {
+                        "velocity.toml settings".into()
+                    }
                     Tab::Files => server.files.read(cx).describe(),
                     Tab::Properties => "server.properties settings and the whitelist".into(),
                     Tab::Analytics => "this server's player analytics".into(),

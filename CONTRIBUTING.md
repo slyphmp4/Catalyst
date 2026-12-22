@@ -1,6 +1,6 @@
 # Contributing to Catalyst
 
-Search [open issues](https://github.com/leifiyoo/catalyst/issues) before filing a bug or suggesting a feature. For larger changes, open an issue first so the intended behavior can be discussed before implementation. Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities through the [security policy](SECURITY.md), not in a public issue.
+Search [open issues](https://github.com/slyphmp4/Catalyst/issues) before filing a bug or suggesting a feature. For larger changes, open an issue first so the intended behavior can be discussed before implementation. Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities through the [security policy](SECURITY.md), not in a public issue.
 
 ## Set up the app
 

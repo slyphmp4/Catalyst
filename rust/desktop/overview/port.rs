@@ -122,12 +122,20 @@ impl Overview {
                         return;
                     }
                 };
-                match lines
-                    .iter_mut()
-                    .find(|line| text(line, "key") == "server-port")
+                if let Some(bind) = lines.iter_mut().find(|v| v["key"] == "bind")
+                    && let Some((host, _)) = text(bind, "value").rsplit_once(':')
                 {
-                    Some(line) => line["value"] = json!(port.to_string()),
-                    None => lines.push(json!({"key": "server-port", "value": port.to_string()})),
+                    bind["value"] = json!(format!("{host}:{port}"));
+                } else {
+                    match lines
+                        .iter_mut()
+                        .find(|line| text(line, "key") == "server-port")
+                    {
+                        Some(line) => line["value"] = json!(port.to_string()),
+                        None => {
+                            lines.push(json!({"key": "server-port", "value": port.to_string()}))
+                        }
+                    }
                 }
                 let id = this.id.clone();
                 run(

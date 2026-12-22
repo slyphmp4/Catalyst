@@ -190,6 +190,7 @@ fn backup(
     kind: Kind,
     notify: bool,
 ) -> Result<Value> {
+    crate::transaction::ready(root)?;
     {
         let mut activities = app.backups.activities.lock().unwrap();
         *activities.get_mut(id).unwrap().status_slot() = Some(Status {

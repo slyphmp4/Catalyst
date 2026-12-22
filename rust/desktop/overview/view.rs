@@ -8,7 +8,7 @@ impl Overview {
     pub fn actions(&self, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let status = text(&self.record, "status");
-        let active = status == "Online";
+        let active = matches!(status, "Online" | "Starting");
         let icon = |id: &'static str, path: &'static str, label: &'static str| {
             Button::new(id)
                 .ghost()
@@ -30,7 +30,7 @@ impl Overview {
                 icon("export", "icons/download.svg", "Export as ZIP")
                     .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
             )
-            .when(active, |ui| {
+            .when(status == "Online", |ui| {
                 ui.child(
                     capsule("restart")
                         .label("Restart")
@@ -39,7 +39,9 @@ impl Overview {
                             this.mutate("restartServer", json!([this.id]), w, cx)
                         })),
                 )
-                .child(
+            })
+            .when(active, |ui| {
+                ui.child(
                     capsule("server-process")
                         .danger()
                         .label("Stop")
@@ -68,12 +70,27 @@ impl Overview {
     pub(super) fn connections(&self, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let online = text(&self.record, "status") == "Online";
+        if let Some(alias) = self.record["proxyLink"]["alias"].as_str() {
+            return row().child(
+                typography(TypeRole::Subhead)
+                    .text_color(p.muted)
+                    .child(format!("Velocity  ·  /server {alias}")),
+            );
+        }
         let public = self.tunnel["publicUrl"]
             .as_str()
             .filter(|_| online)
             .map(|url| url.trim_start_matches("tcp://").to_owned());
         let sharing = public.is_some();
-        let address = public.or_else(|| self.ip.as_ref().map(|ip| format!("{ip}:{}", self.port())));
+        let address = public.or_else(|| {
+            if self.record["framework"] == "Velocity" {
+                self.props.as_array()?.iter().find(|r| r["key"] == "bind")?["value"]
+                    .as_str()
+                    .map(str::to_owned)
+            } else {
+                self.ip.as_ref().map(|ip| format!("{ip}:{}", self.port()))
+            }
+        });
         let mut bar = row().gap_2().min_w_0();
         if let Some(address) = address {
             let hidden = design::addresses_hidden(cx) && !self.reveal;
@@ -142,7 +159,18 @@ impl Render for Overview {
         let stats = [
             ("Players", players),
             ("Memory", metric("memoryUsedMB", "MB", 0)),
-            ("TPS", metric("tps", "", 1)),
+            if self.record["framework"] == "Velocity" {
+                ("Proxy port", self.port().to_string())
+            } else {
+                (
+                    if self.stats["tpsEstimated"] == true {
+                        "TPS (est.)"
+                    } else {
+                        "TPS"
+                    },
+                    metric("tps", "", 1),
+                )
+            },
             ("Storage", self.disk.map_or("—".into(), design::size)),
         ];
         let tiles = row()

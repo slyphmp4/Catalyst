@@ -59,8 +59,12 @@ impl Desktop {
         if back
             && self.page == Page::Server
             && let Some(server) = &self.server
-            && server.tab == Tab::Content
-            && let Some(catalog) = &server.catalog
+            && matches!(server.tab, Tab::Content | Tab::Plugins)
+            && let Some(catalog) = if server.tab == Tab::Plugins {
+                &server.plugins
+            } else {
+                &server.catalog
+            }
             && catalog.update(cx, |catalog, cx| catalog.close_detail(cx))
         {
             return;
@@ -178,6 +182,12 @@ impl Desktop {
             Tab::Content if server.catalog.is_none() => {
                 server.catalog =
                     Some(cx.new(|cx| Catalog::new(self.service.clone(), &record, w, cx)))
+            }
+            Tab::Plugins if server.plugins.is_none() => {
+                let mut plugins = record.clone();
+                plugins["catalogKind"] = json!("plugin");
+                server.plugins =
+                    Some(cx.new(|cx| Catalog::new(self.service.clone(), &plugins, w, cx)));
             }
             Tab::Analytics if server.analytics.is_none() => {
                 server.analytics =

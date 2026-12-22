@@ -2,12 +2,12 @@
 
 # Catalyst
 
-[![Release](https://img.shields.io/github/v/release/leifiyoo/catalyst?style=flat&colorA=000000&colorB=000000)](https://github.com/leifiyoo/catalyst/releases/latest)
+[![Release](https://img.shields.io/github/v/release/slyphmp4/Catalyst?style=flat&colorA=000000&colorB=000000)](https://github.com/slyphmp4/Catalyst/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0-000000?style=flat&colorA=000000&colorB=000000)](LICENSE)
 
 Create, run, and manage Minecraft servers from one Windows desktop app.
 
-[Download for Windows](https://github.com/leifiyoo/catalyst/releases/latest)
+[Download for Windows](https://github.com/slyphmp4/Catalyst/releases/latest)
 
 ## How it works
 
@@ -17,7 +17,7 @@ Create, run, and manage Minecraft servers from one Windows desktop app.
 
 ## Install
 
-Run `Catalyst-Setup-<version>.exe` from [GitHub Releases](https://github.com/leifiyoo/catalyst/releases/latest). Automatic updates are enabled by default and install only while Catalyst is closed. To check now, open **Settings → About → Check for updates**.
+Run `Catalyst-Setup-<version>.exe` from [GitHub Releases](https://github.com/slyphmp4/Catalyst/releases/latest). Automatic updates are enabled by default and install only while Catalyst is closed. To check now, open **Settings → About → Check for updates**.
 
 Upgrading from Electron? Close the old app first. Catalyst reads its existing servers, backups, and settings in place from `%APPDATA%\Catalyst` and still supports server export ZIPs.
 

@@ -196,6 +196,27 @@ pub fn servers(app: &App) -> Result<Vec<Value>> {
             record["eulaAccepted"] = json!(accepted);
         }
     }
+    drop(_lock);
+    crate::velocity::decorate(app, &mut records)?;
+    for s in &mut records {
+        if s["framework"] == "Fabric"
+            && let Some((l, i)) = s["jarFile"]
+                .as_str()
+                .and_then(crate::runtime::fabric::loader_versions)
+        {
+            let (l, i) = (json!(l), json!(i));
+            s["loaderRollback"] = json!(s["serverPath"].as_str().is_some_and(|p| {
+                Path::new(p)
+                    .join(".catalyst/fabric-previous.json")
+                    .is_file()
+            }));
+            s["fabricLoaderVersion"] = l;
+            s["fabricInstallerVersion"] = i;
+        }
+        if s["framework"] == "Cardboard" {
+            crate::runtime::cardboard::describe(s);
+        }
+    }
     Ok(records)
 }
 
@@ -333,6 +354,10 @@ fn delete_server(app: &Arc<App>, id: &str) -> Result<Value> {
     }
     let _runtime_guard = app.runtime.begin_delete(id)?;
     let _backup_guard = app.backups.begin_delete(id)?;
+    ensure!(
+        !crate::velocity::member(app, id)?,
+        "Detach the linked servers first"
+    );
     let _lock = app
         .store
         .lock()
@@ -516,7 +541,12 @@ fn update_settings(app: &App, id: &str, settings: &Value) -> Result<()> {
                 .unwrap_or("server.jar");
             replace_bytes(
                 &files::target(root, "start.bat", false)?,
-                start_bat(ram, jar)?.as_bytes(),
+                if record["framework"] == "Velocity" {
+                    crate::velocity::script(ram)
+                } else {
+                    start_bat(ram, jar)?
+                }
+                .as_bytes(),
             )?;
             Some(ram)
         } else {
@@ -593,6 +623,9 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         }
         "exportServer" => return archive::export(app, id, args[1].as_str().map(Path::new)),
         "getServerProperties" => {
+            if app.server(id)?["framework"] == "Velocity" {
+                return crate::velocity::properties(app, id, &app.server_path(id)?, None);
+            }
             return Ok(Value::Array(
                 app.server_path(id)
                     .ok()
@@ -600,6 +633,27 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
             ));
         }
         "saveServerProperties" => {
+            if app.server(id)?["framework"] == "Velocity" {
+                return crate::velocity::properties(app, id, &app.server_path(id)?, Some(&args[1]));
+            }
+            let _guard = app.backups.begin_start(id)?;
+            crate::transaction::ready(&app.server_path(id)?)?;
+            if crate::velocity::linked(app, id)? {
+                let original = files::properties(&app.server_path(id)?);
+                for key in ["server-ip", "server-port", "online-mode"] {
+                    let selected = |xs: &[Value]| {
+                        xs.iter()
+                            .filter(|v| v["key"] == key)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    ensure!(
+                        selected(&original)
+                            == selected(args[1].as_array().context("Expected properties")?),
+                        "Detach the backend before editing {key}"
+                    );
+                }
+            }
             amend(app, id, |record| {
                 let path = Path::new(
                     record["serverPath"]
@@ -634,7 +688,64 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         }
         "readServerFile" | "writeServerFile" | "deleteServerFile" | "renameServerFile"
         | "copyServerFile" => {
-            return files::edit(&app.server_path(id)?, action, util::arg(args, 1)?, &args[2]);
+            let root = app.server_path(id)?;
+            let rel = util::arg(args, 1)?.replace('\\', "/");
+            let _guard = if action != "readServerFile" {
+                let guard = app.backups.begin_start(id)?;
+                crate::transaction::ready(&root)?;
+                let record = app.server(id)?;
+                let linked = crate::velocity::member(app, id)?;
+                let check = |rel: &str| -> Result<()> {
+                    let norm = rel
+                        .split('/')
+                        .filter(|v| !v.is_empty() && *v != ".")
+                        .collect::<Vec<_>>()
+                        .join("/")
+                        .to_ascii_lowercase();
+                    let protected = |names: &[&str]| {
+                        names
+                            .iter()
+                            .any(|n| norm == *n || n.starts_with(&format!("{norm}/")))
+                    };
+                    ensure!(
+                        norm != ".catalyst" && !norm.starts_with(".catalyst/"),
+                        "Managed metadata"
+                    );
+                    if linked {
+                        ensure!(
+                            !protected(&[
+                                "velocity.toml",
+                                "forwarding.secret",
+                                "server.properties",
+                                "config/paper-global.yml",
+                                "spigot.yml"
+                            ]),
+                            "Detach the network before editing this file"
+                        );
+                    }
+                    if record["framework"] == "Cardboard" {
+                        ensure!(
+                            !protected(&[
+                                "fabric-server-launch.jar",
+                                "mods/catalyst-cardboard.jar",
+                                "mods/catalyst-fabric-api.jar",
+                                "mods/catalyst-icommon.jar"
+                            ]),
+                            "Managed by Cardboard"
+                        );
+                    }
+                    Ok(())
+                };
+                check(&rel)?;
+                if matches!(action, "renameServerFile" | "copyServerFile") {
+                    let dest = Path::new(&rel).with_file_name(util::arg(args, 2)?.trim());
+                    check(dest.to_str().context("Invalid path")?)?;
+                }
+                Some(guard)
+            } else {
+                None
+            };
+            return files::edit(&root, action, &rel, &args[2]);
         }
         _ => bail!("Unknown server registry action: {action}"),
     }

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.100"
 description = "A desktop manager for Minecraft servers"
 license = "GPL-3.0-only"
-repository = "https://github.com/leifiyoo/catalyst"
+repository = "https://github.com/slyphmp4/Catalyst"
 
 [lib]
 path = "rust/lib.rs"
@@ -35,6 +35,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 sysinfo = "0.40"
 tempfile = "3"
+toml_edit = "0.25"
+serde_yaml_ng = "0.10"
 uuid = { version = "1", features = ["v4", "v3"] }
 walkdir = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }

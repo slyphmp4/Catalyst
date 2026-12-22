@@ -14,8 +14,10 @@ mod modrinth;
 mod ngrok;
 mod runtime;
 mod store;
+mod transaction;
 mod updates;
 pub mod util;
+mod velocity;
 
 pub struct App {
     root: PathBuf,
@@ -23,6 +25,7 @@ pub struct App {
     runtime: runtime::Runtime,
     backups: backups::Backups,
     ngrok: ngrok::Ngrok,
+    network: Mutex<()>,
     store: Mutex<()>,
     events: Mutex<HashMap<String, (u64, Value)>>,
     updates: updates::Updates,
@@ -56,13 +59,14 @@ impl App {
             runtime: Default::default(),
             backups: Default::default(),
             ngrok: Default::default(),
+            network: Default::default(),
             store: Default::default(),
             events: Default::default(),
             updates: Default::default(),
         }))
     }
 
-    /// Keep Electron's OS-specific user data folder, including its Windows spelling.
+    /// Keep the original desktop app's OS-specific user data folder, including its Windows spelling.
     pub fn default_root() -> Result<PathBuf> {
         #[cfg(target_os = "linux")]
         let folder = "catalyst";
@@ -135,7 +139,8 @@ impl App {
             return Ok(started);
         }
         let sharing = || -> Result<()> {
-            if ngrok::call(self, "isNgrokEnabled", &Value::Null)?.as_bool() != Some(true)
+            if velocity::linked(self, id)?
+                || ngrok::call(self, "isNgrokEnabled", &Value::Null)?.as_bool() != Some(true)
                 || ngrok::call(self, "isNgrokAuthtokenConfigured", &Value::Null)?.as_bool()
                     != Some(true)
             {
@@ -189,6 +194,14 @@ impl App {
 
     pub fn call(self: &Arc<Self>, action: &str, args: &Value) -> Result<Value> {
         match action {
+            "changeVelocityNetwork" => velocity::change(self, util::arg(args, 0)?, &args[1]),
+            "listFabricLoaders" => runtime::fabric::list(self, util::arg(args, 0)?),
+            "applyFabricLoader" => {
+                runtime::fabric::apply(self, util::arg(args, 0)?, util::arg(args, 1)?)
+            }
+            "applyCardboard" => {
+                runtime::cardboard::apply(self, util::arg(args, 0)?, util::arg(args, 1)?)
+            }
             "startServerWithSharing" => self.start_with_sharing(args),
             "saveDesktopPreferences" => {
                 util::write_json(&self.root.join("desktop.json"), &args[0])?;
