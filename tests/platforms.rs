@@ -36,35 +36,59 @@ fn velocity_proxy() -> Result<()> {
         &json!([{"name":"Local Proxy","framework":"Velocity","version":"3.5.1","ramMB":512}]),
     )?)?;
     let id = data["server"]["id"].as_str().unwrap();
-    let props = app.call("getServerProperties", &json!([id]))?;
-    ensure!(
-        props
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["key"] == "bind" && v["value"].as_str().unwrap().starts_with("127.0.0.1:")),
-        "Invalid bind"
-    );
-    success(app.call("startServer", &json!([id]))?)?;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut online = false;
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(300));
-        let status = app.server(id)?["status"].clone();
-        if status == "Online" {
-            online = true;
-            break;
+    let mut props = app.call("getServerProperties", &json!([id]))?;
+    let fields = props
+        .as_array_mut()
+        .context("Missing Velocity properties")?;
+    let addr = fields
+        .iter()
+        .find(|r| r["key"] == "bind")
+        .and_then(|r| r["value"].as_str())
+        .context("Missing Velocity address")?
+        .to_owned();
+    ensure!(addr.starts_with("127.0.0.1:"), "Invalid proxy bind");
+    fields
+        .iter_mut()
+        .find(|r| r["key"] == "motd")
+        .context("Missing MOTD")?["value"] = json!("Gateway Test");
+    success(app.call("saveServerProperties", &json!([id, props]))?)?;
+    let test = (|| -> Result<()> {
+        for action in ["startServer", "restartServer"] {
+            success(app.call(action, &json!([id]))?)?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut connected = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(450));
+                let status = app.server(id)?["status"].clone();
+                if status == "Online" && !connected {
+                    drop(std::net::TcpStream::connect(&addr)?);
+                    connected = true;
+                    if action == "restartServer" {
+                        success(app.call("sendCommand", &json!([id, "glist"]))?)?;
+                    }
+                }
+                let stats = app.call("getServerStats", &json!([id]))?;
+                if connected
+                    && stats["playersKnown"] == true
+                    && stats["processMemoryMB"].as_u64().unwrap_or_default() > 0
+                {
+                    ensure!(
+                        stats["tps"].is_null() && stats["playerCount"] == 0,
+                        "Invalid proxy telemetry"
+                    );
+                    eprintln!("{action} verified Velocity glist and process RAM on {addr}");
+                    break;
+                }
+                ensure!(
+                    status != "Offline" && Instant::now() < deadline,
+                    "Velocity {action} failed, status {status}, stats {stats}"
+                );
+            }
         }
-        if status == "Offline" {
-            break;
-        }
-    }
+        Ok(())
+    })();
     app.shutdown();
-    ensure!(
-        online,
-        "Velocity failed: {}",
-        app.call("getServerLogs", &json!([id]))?
-    );
+    test?;
     ensure!(
         app.server(id)?["status"] == "Offline",
         "Shutdown did not complete"

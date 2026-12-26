@@ -725,8 +725,13 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
     if !matches!(state.phase, Phase::Running | Phase::Draining) {
         return true;
     }
-    let line = parse::clean(raw);
-    let message = parse::message(&line);
+    let cleaned = parse::clean(raw);
+    let line = if state.proxy {
+        parse::proxy_output(&cleaned)
+    } else {
+        cleaned.as_ref()
+    };
+    let message = parse::message(line);
     if parse::restarting(message) {
         state.restart_requested = true;
     }
@@ -793,8 +798,9 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
     let mut roster_changed = changed;
     let roster = (!state.proxy).then(|| parse::roster(message)).flatten();
     let listing = roster.is_some();
+    let proxy_players = state.proxy.then(|| parse::proxy_players(line)).flatten();
     if state.proxy {
-        if let Some(n) = parse::proxy_players(&line) {
+        if let Some(n) = proxy_players {
             state.tick_pending = None;
             state.probe_disabled = false;
             stats.players_known = true;
@@ -890,7 +896,7 @@ fn stdout(app: &App, id: &str, instance: &Instance, state: &mut State, raw: &str
             || state.tick_query && parse::tick_line(message)
             || listing
             || state.proxy
-                && (parse::proxy_players(&line).is_some()
+                && (proxy_players.is_some()
                     || message.ends_with("To view all players on servers, use /glist all.")));
     !internal
 }

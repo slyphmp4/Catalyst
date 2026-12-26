@@ -1,7 +1,14 @@
+/// JLine redraws the interactive prompt before a log line. The file logger
+/// does not include that prompt. Keep the original text for the console.
+pub(super) fn proxy_output(raw: &str) -> &str {
+    let line = raw.trim_start_matches(['>', ' ', '\r', '\t']);
+    if line.starts_with('[') { line } else { raw }
+}
+
 pub(super) fn proxy_players(raw: &str) -> Option<usize> {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"^\[[^\r\n]+\bINFO\]: (\d+) players? (?:is|are) currently connected to the proxy\.$",
+            r"^(?:\[\d{2}:\d{2}:\d{2}\] )?\[[^\[\]\r\n]*\bINFO\](?: \[com\.velocitypowered\.proxy\.console\.VelocityConsole\])?: (\d+) players? (?:is|are) currently connected to the proxy\.$",
         )
         .unwrap()
     });
@@ -344,6 +351,44 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].ends_with('…') && lines[0].len() < 8200);
         assert_eq!(lines[1], "ready");
+    }
+
+    #[test]
+    fn velocity_reads_console_prompts_and_ignores_chat_and_unrelated_loggers() {
+        let count = |s: &str| proxy_players(proxy_output(&clean(s)));
+        assert_eq!(
+            count(
+                "> [08:22:52 INFO]: \x1b[93m\x1b[92m0\x1b[93m players are currently connected to the proxy.\x1b[0m"
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            count("> \r  \r[10:33:21 INFO]: 1 player is currently connected to the proxy."),
+            Some(1)
+        );
+        assert_eq!(
+            count(
+                "[08:22:52] [Velocity - Task Executor #0/INFO] [com.velocitypowered.proxy.console.VelocityConsole]: 5 players are currently connected to the proxy."
+            ),
+            Some(5)
+        );
+        assert_eq!(
+            count("[12:00:02 INFO]: 9 players are currently connected to the proxy."),
+            Some(9)
+        );
+        for prefix in [
+            "[12:00:02 WARN]: ",
+            "[12:00:02 INFO] [SomePlugin]: ",
+            "[12:00:02 INFO]: <Player> ",
+            "[12:00:02 INFO]: [12:00:02 INFO]: ",
+        ] {
+            assert_eq!(
+                count(&format!(
+                    "{prefix}9 players are currently connected to the proxy."
+                )),
+                None
+            );
+        }
     }
 
     #[test]
