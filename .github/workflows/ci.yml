@@ -1,0 +1,132 @@
+name: Native checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-composite0-dev libxcb-present-dev libxcb-cursor-dev libxcb-icccm4-dev libx11-xcb-dev libasound2-dev libssl-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Smoke test GPUI on X11
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1280x900x24' bash .github/scripts/native-window.sh
+      - name: Keep native window captures
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-ui
+          path: ${{ runner.temp }}/catalyst-screens/*.png
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Verify managed Temurin 17 and 25 and initialize Vanilla 26.4
+        run: cargo test --locked --lib temurin_extraction -- --ignored --nocapture
+      - name: Fetch public Cardboard releases once for the live tests
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api --paginate 'repos/slyphmp4/Cardboard/releases?per_page=100' |
+            jq -se 'add | map({tag_name, prerelease, draft, assets}) | select(length > 0)' > "$RUNNER_TEMP/cardboard.json"
+      - name: Exercise loopback Velocity and Cardboard provisioning
+        if: runner.os == 'Linux'
+        env:
+          CATALYST_TEST_RELEASES: ${{ runner.temp }}/cardboard.json
+        run: cargo test --locked --test platforms -- --ignored --skip loopback_cardboard --nocapture
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  windows-preview:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
+      - name: Smoke test native Windows window
+        shell: pwsh
+        run: |
+          $profileDir = Join-Path $env:RUNNER_TEMP "catalyst-ui"
+          $process = Start-Process -FilePath target/release/catalyst.exe -ArgumentList "--data-dir", $profileDir -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "Early exit" }
+              if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -eq "Catalyst" -and $process.Responding) { break }
+            }
+            if ($process.MainWindowTitle -ne "Catalyst" -or !$process.Responding) { throw "Main window did not appear" }
+            Write-Output "Catalyst window is responding"
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }
+
+      - name: Keep the tested native executable
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Catalyst-Windows-x64-test
+          path: target/release/catalyst.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Stage the installed files
+        shell: bash
+        run: |
+          mkdir -p dist/native
+          cp target/release/catalyst.exe build/catalyst.bach-managed dist/native/
+      - name: Build a test installer and update feed
+        id: bach
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe
+        with:
+          version: '0.11.5'
+          config: bach.toml
+          args: --strict
+      - name: Validate Windows packaging without publishing
+        shell: bash
+        env:
+          SETUP: ${{ steps.bach.outputs.setup }}
+          FEED: ${{ steps.bach.outputs.feed }}
+        run: |
+          set -euo pipefail
+          setup=$(cygpath -u "$SETUP")
+          feed=$(cygpath -u "$FEED")
+          test -s "$setup"
+          test -s "$feed"
+          bach verify "$setup"
+          sha=$(sha256sum < "$setup")
+          jq -e --arg sha "${sha%% *}" --argjson size "$(stat -c %s "$setup")" '
+            .sha256 == $sha and .size == $size and
+            (.url | startswith("https://github.com/slyphmp4/Catalyst/releases/download/"))
+          ' "$feed"

@@ -1,0 +1,204 @@
+# One button releases your app: it raises the version everywhere it is
+# written (bach.toml and Cargo.toml), builds
+# the app and its Setup.exe, tags the release and publishes it on GitHub, so
+# the installed apps update themselves.
+#
+# Start it on GitHub under Actions > Release > Run workflow, or from a terminal:
+#
+#   gh workflow run bach-release.yml -f bump=minor
+#   gh workflow run bach-release.yml -f version=2.0.0
+#   gh workflow run bach-release.yml -f bump=patch -f prerelease=true
+#   gh workflow run bach-release.yml -f bump=patch -f dry_run=true
+#
+# The workflow commits "Release vX.Y.Z" to the branch it runs on. If that
+# branch is protected, let github-actions[bot] push to it.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version goes up (current keeps it, for a first release)
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+      version:
+        description: Or an exact version, like 2.0.0 (overrides the bump)
+        type: string
+        required: false
+      notes:
+        description: What's new, shown by apps that offer the update (default - GitHub's generated notes)
+        type: string
+        required: false
+      prerelease:
+        description: Mark it as a pre-release (installed apps don't update to it)
+        type: boolean
+        default: false
+      draft:
+        description: Save the release as a draft instead of publishing it
+        type: boolean
+        default: false
+      latest:
+        description: Make it GitHub's latest release (turn off for a fix to an older line)
+        type: boolean
+        default: true
+      dry_run:
+        description: Build everything, but don't commit, tag or publish
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# One release at a time; a second one waits for the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the branch with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # Build scripts run here, so the write token isn't left in
+          # .git/config; only the push steps use it.
+          persist-credentials: false
+
+      - name: Install Bach Installer
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe # v0.11.5
+        with:
+          version: '0.11.5'
+
+      - name: Raise the version everywhere
+        id: version
+        shell: bash
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXACT: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          result=$(bach version "${EXACT:-$BUMP}" --config bach.toml --json)
+          version=$(jq -er '.version' <<< "$result")
+          if [ "$DRY_RUN" != true ] && git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version is already released. Pick a higher version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version"
+
+      - name: Build your app
+        shell: bash
+        run: |
+          cargo update --workspace
+          cargo test --locked
+          cargo build --locked --release
+          mkdir -p dist/native
+          cp target/release/catalyst.exe build/catalyst.bach-managed dist/native/
+
+      - name: Build the installer and update feed
+        id: bach
+        uses: usebach/bach-installer@63f0f9bcfbc5cda62a34b39088251d444c5a9ffe # v0.11.5
+        with:
+          version: local
+          config: bach.toml
+          app-version: ${{ steps.version.outputs.version }}
+          notes: ${{ inputs.notes }}
+          args: --strict
+
+      - name: Verify the installer and feed
+        id: artifacts
+        shell: bash
+        env:
+          SETUP: ${{ steps.bach.outputs.setup }}
+          FEED: ${{ steps.bach.outputs.feed }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bach verify "$SETUP"
+          setup=$(cygpath -u "$SETUP")
+          feed=$(cygpath -u "$FEED")
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$(basename "$setup")"
+          hash=$(sha256sum < "$setup")
+          if ! jq -e --arg version "$VERSION" --arg url "$url" \
+              --arg sha256 "${hash%% *}" --argjson size "$(stat -c %s "$setup")" \
+              '.version == $version and .url == $url and .sha256 == $sha256 and .size == $size' "$feed"; then
+            echo "::error::The update feed does not match the installer or release URL."
+            exit 1
+          fi
+          echo "setup=$(cygpath -m "$setup")" >> "$GITHUB_OUTPUT"
+          echo "feed=$(cygpath -m "$feed")" >> "$GITHUB_OUTPUT"
+
+      - name: Commit the release
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- Cargo.toml Cargo.lock bach.toml
+          if ! git diff --cached --quiet; then
+            git commit -m "Release v$VERSION"
+          fi
+          git tag -a "v$VERSION" -m "$VERSION"
+
+      - name: Push the release commit and its tag
+        id: push
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The token goes in a one-off header, never into .git/config or a URL.
+          basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          if ! git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/v$VERSION"; then
+            echo "::error::Couldn't push the release commit. If $BRANCH is protected, let github-actions[bot] push to it; if it moved while this ran, run the workflow again."
+            exit 1
+          fi
+
+      - name: Publish the verified installer and feed
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SETUP: ${{ steps.artifacts.outputs.setup }}
+          FEED: ${{ steps.artifacts.outputs.feed }}
+          PRERELEASE: ${{ inputs.prerelease || contains(steps.version.outputs.version, '-') }}
+          DRAFT: ${{ inputs.draft }}
+          LATEST: ${{ inputs.latest }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          flags=(--verify-tag --title "v$VERSION")
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          if [ "$DRAFT" = true ]; then flags+=(--draft); fi
+          if [ "$PRERELEASE" = false ] && [ "$DRAFT" = false ]; then flags+=("--latest=$LATEST"); fi
+          if [ -n "$NOTES" ]; then flags+=(--notes "$NOTES"); else flags+=(--generate-notes); fi
+          gh release create "v$VERSION" "$SETUP" "$FEED" "${flags[@]}"
+
+      - name: Keep the dry run's installer
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-${{ steps.version.outputs.version }}
+          path: |
+            ${{ steps.artifacts.outputs.setup }}
+            ${{ steps.artifacts.outputs.feed }}
+
+      - name: Take the tag back if publishing failed
+        if: ${{ failure() && steps.push.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" push origin ":refs/tags/v$VERSION" || true
+          echo "::warning::The release failed, so the tag v$VERSION was removed. The version files on the branch already say $VERSION: run the workflow again with bump=current to retry."

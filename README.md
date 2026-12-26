@@ -1,88 +1,75 @@
-![Catalyst banner](.github/assets/banner.png)
+<img src="resources/icon.png" width="96" height="96" alt="Catalyst logo">
 
 # Catalyst
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/platform-Windows-111827.svg)](#installation)
-[![Electron 33](https://img.shields.io/badge/Electron-33-47848F.svg?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Release](https://img.shields.io/github/v/release/slyphmp4/Catalyst?style=flat&colorA=000000&colorB=000000)](https://github.com/slyphmp4/Catalyst/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0-000000?style=flat&colorA=000000&colorB=000000)](LICENSE)
 
-Catalyst is a desktop manager for Minecraft servers. It helps you create, run, configure, back up, and monitor multiple servers from one Windows app.
+Manage Minecraft servers and Velocity proxies in a native Rust desktop app built with GPUI.
 
-## Highlights
+This branch is the native preview of the slyphmp4 fork. It builds on [the original Rust port](https://github.com/leifiyoo/catalyst/pull/86) and includes desktop fixes from [#87](https://github.com/leifiyoo/catalyst/pull/87) and [#88](https://github.com/leifiyoo/catalyst/pull/88).
 
-- Manage multiple Vanilla, Paper, Fabric, Forge, and Purpur servers
-- Download and select the right Java runtime for each Minecraft version
-- Use a built-in live console for server output and commands
-- Search and install plugins from Modrinth
-- Track TPS, memory, player activity, and events with CatalystAnalytics
-- Schedule backups for worlds and server files
-- Edit server settings, whitelist, and ban list from the UI
-- Share a server through the built-in ngrok integration
+## How it works
 
-## Installation
+1. Create a Vanilla, Paper, Purpur, Fabric or Cardboard server, add a Velocity proxy, or import a server ZIP. Catalyst can download the right Java runtime for each Minecraft version.
+2. Start the server, run commands in the live console, and install plugins from Modrinth. Manage settings, the whitelist, and the ban list without leaving the app.
+3. Schedule world backups or export a server as a ZIP. Use [CatalystAnalytics](catalyst-plugin/README.md) on Paper, Purpur or Cardboard to track TPS, memory, and player activity, or share your server through ngrok.
 
-Download the latest Windows installer from [GitHub Releases](../../releases).
+## Fork features
 
-| Platform | Status | Format |
-| --- | --- | --- |
-| Windows | Supported | `.exe` installer |
-| Linux | Planned | Not available yet |
+- Press **Ctrl+K** to find servers, run actions and switch pages. Arrow keys move the selection, Enter runs the command and Escape closes the palette.
+- Choose **Fabric** for stable, latest or pinned Loader versions. Server settings can switch versions and restore the previous launcher. Custom startup scripts are preserved.
+- Choose **Cardboard · Fabric + Plugins** to manage separate Mods and Plugins catalogs. Minecraft 26.2, 26.3 and 26.4 use [slyphmp4/Cardboard](https://github.com/slyphmp4/Cardboard/releases). Older versions through 26.1.x appear when a compatible stable official release and Fabric API are available. Stop the server before changing components. Component rollback leaves the world in place.
+- Choose **Velocity · Proxy** for a loopback proxy. Snapshots are optional. Stop both servers before linking a Paper or Purpur backend in **Network**. Share the proxy address. Unlinking restores the previous forwarding settings.
+- Modrinth checks server support and the selected loader, shows a preview of the files and dependencies, and protects managed components. Automatic version selection for updates keeps the current release channel or moves to a more stable one.
+- The console keeps bounded history per process. Memory is sampled independently of command feedback. TPS estimates from Minecraft tick times are labelled separately from direct TPS reports.
+
+## Try a Windows preview
+
+Open **Native checks** on the pull request. After a successful run, download the **Catalyst-Windows-x64-test** artifact and extract it. The portable preview is unsigned. Start it in PowerShell with a fresh data folder.
+
+```powershell
+.\catalyst.exe --data-dir .\Catalyst-Test
+```
+
+To test an existing world in isolation, import an exported server ZIP. A copy of the registry alone still points to the original server folders. Keep a separate backup before opening a live profile.
+
+## Install
+
+For the latest published build, run `Catalyst-Setup-<version>.exe` from [GitHub Releases](https://github.com/slyphmp4/Catalyst/releases/latest). Automatic updates are enabled by default and install only while Catalyst is closed. To check now, open **Settings → About → Check for updates**.
+
+Upgrading from Catalyst 1.x? Close the old app first. Catalyst reads its existing servers, backups, and settings in place from `%APPDATA%\Catalyst` and still supports server export ZIPs.
 
 ## Development
 
-### Requirements
+Install [Rust](https://rustup.rs/) and Visual Studio Build Tools with **Desktop development with C++**, the Windows SDK, and CMake. The repository pins Rust 1.100.1. The desktop build uses Cargo. The optional analytics plugin runs on the game server JVM.
 
-- [Node.js](https://nodejs.org/) 20 or newer
-- npm, included with Node.js
-- Windows for packaged desktop builds
-
-### Setup
-
-```bash
-npm install
-npm run dev
+```shell
+cargo run --locked -- --data-dir scratch-catalyst-data
+cargo fmt --all -- --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The dev command starts the Electron app and the renderer dev server.
+The scratch folder keeps development separate from your live servers and settings.
 
-If `npm run dev` fails with `Error: spawn EPERM`, your terminal, antivirus, or sandbox may be blocking Node from starting the esbuild/Electron child process. Run the same command from a normal trusted terminal and allow Node/Electron when Windows or your antivirus asks.
+### Build the installer
 
-### Build
+Install [Bach Installer 0.11.5](https://github.com/usebach/bach-installer/releases/tag/v0.11.5), then run:
 
-```bash
-npm run build:win
+```powershell
+cargo build --locked --release
+New-Item -ItemType Directory -Force dist/native | Out-Null
+Copy-Item target/release/catalyst.exe, build/catalyst.bach-managed dist/native/
+bach build --strict
 ```
 
-For an unpacked local build:
+The [Release workflow](.github/workflows/bach-release.yml) publishes the installer and `latest.json` together. Use `dry_run` to build both without publishing.
 
-```bash
-npm run build:unpack
-```
+## Community
 
-### Checks
-
-```bash
-npm run typecheck
-npm run test:unit
-npm run coverage
-```
-
-## CatalystAnalytics
-
-The desktop app ships with `resources/plugins/CatalystAnalytics.jar`. When analytics are enabled for a Paper or Purpur server, Catalyst copies the plugin into the server's `plugins/` directory and keeps it installed on future starts.
-
-The plugin exposes a local REST API for dashboard data such as TPS, memory usage, joins, leaves, play time, chat counts, commands, kills, deaths, and approximate player location. Plugin details live in [catalyst-plugin/README.md](catalyst-plugin/README.md).
-
-## Tech Stack
-
-| Area | Tools |
-| --- | --- |
-| Desktop | Electron 33, electron-vite |
-| UI | React 19, Tailwind CSS, shadcn/ui |
-| Language | TypeScript |
-| Charts and visuals | Recharts, Three.js |
-| Testing | Vitest, Testing Library |
+[Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
 ## License
 
-Catalyst is licensed under the [GNU General Public License v3.0](LICENSE).
+[GNU General Public License v3.0](LICENSE)
