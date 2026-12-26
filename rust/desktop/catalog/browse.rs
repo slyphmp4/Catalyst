@@ -122,7 +122,7 @@ impl Catalog {
                     };
                     let caption = if self.server.as_ref().is_some_and(|s| s.kind == "mod") {
                         let side = match (text(hit, "clientSide"), text(hit, "serverSide")) {
-                            ("required", _) => "Client required",
+                            ("required", _) => "Client & server (client required)",
                             ("optional", _) => "Client & server",
                             ("unsupported", _) => "Server only",
                             _ => "Server",

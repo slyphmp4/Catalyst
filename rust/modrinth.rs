@@ -19,7 +19,9 @@ use std::{
 const API: &str = "https://api.modrinth.com/v2/";
 const UA: &str = "Catalyst/2.0 (Modrinth API)";
 const TTL: Duration = Duration::from_secs(300);
-static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+// Never hold this lock across a download. Per-server operations already
+// exclude concurrent changes through transaction::offline.
+static COMMIT_LOCK: Mutex<()> = Mutex::new(());
 type Responses = HashMap<Url, (Instant, Arc<Value>)>;
 static CACHE: LazyLock<Mutex<Responses>> = LazyLock::new(Mutex::default);
 
@@ -96,6 +98,24 @@ fn array(value: &Value) -> Result<&Vec<Value>> {
     value.as_array().context("Unexpected Modrinth API response")
 }
 
+fn supports_server(side: &Value) -> bool {
+    matches!(side.as_str(), Some("optional" | "required"))
+}
+
+fn matches_server(hit: &Value, target: Option<&str>) -> bool {
+    if !supports_server(&hit["server_side"]) {
+        return false;
+    }
+    target.is_none_or(|target| {
+        let allowed = validation::loaders(target);
+        hit["categories"].as_array().is_some_and(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .any(|tag| allowed.contains(&tag))
+        })
+    })
+}
+
 fn search(app: &App, params: &Value) -> Result<Value> {
     let kind = text(params, "projectType").context("Modrinth project type is required")?;
     folder(kind)?;
@@ -106,7 +126,13 @@ fn search(app: &App, params: &Value) -> Result<Value> {
         .clamp(1.0, 100.0) as u64;
     let offset = params["offset"].as_f64().unwrap_or(0.0).floor().max(0.0) as u64;
     let sort = text(params, "sort").unwrap_or("relevance");
-    let loader = text(params, "loader");
+    let framework = text(params, "framework");
+    let loader = match (framework, kind) {
+        (Some("Cardboard"), "mod") => Some("fabric"),
+        (Some("Cardboard"), "plugin") => Some("cardboard"),
+        (Some("Velocity"), _) => Some("velocity"),
+        _ => text(params, "loader"),
+    };
     let game_version = text(params, "gameVersion");
     let mut url = endpoint(&["search"])?;
     url.query_pairs_mut()
@@ -121,7 +147,7 @@ fn search(app: &App, params: &Value) -> Result<Value> {
     let hits: Vec<_> = array(&data["hits"])?
         .iter()
         .filter(|hit| {
-            hit["server_side"] != "unsupported"
+            matches_server(hit, loader)
                 && !(params["framework"] == "Cardboard"
                     && matches!(
                         text(hit, "project_id"),
@@ -519,8 +545,9 @@ impl<'a> Changes<'a> {
         );
         let meta = details(self.app, id)?;
         ensure!(
-            meta["serverSide"] != "unsupported",
-            "Client-only content cannot be installed on a server"
+            supports_server(&meta["serverSide"]),
+            "Server support is not confirmed for {}",
+            text(&meta, "title").unwrap_or(id)
         );
         let mut refs = json!({"requires":[],"incompatible":[]});
         for dep in version["dependencies"].as_array().into_iter().flatten() {
@@ -682,6 +709,7 @@ impl<'a> Changes<'a> {
         }
         self.staging
             .put(manifest, serde_json::to_vec_pretty(&self.entries)?)?;
+        let _guard = COMMIT_LOCK.lock().unwrap();
         self.staging.commit(|| Ok(()))
     }
 }
@@ -798,7 +826,7 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
             args[2].as_str().filter(|s| !s.is_empty()),
         ),
         "listModrinthInstalls" => {
-            let _guard = INSTALL_LOCK.lock().unwrap();
+            let _guard = COMMIT_LOCK.lock().unwrap();
             let id = util::arg(args, 0)?;
             let kind = util::arg(args, 1)?;
             let Ok(server) = app.server_path(id) else {
@@ -815,7 +843,6 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         | "installModrinthProject"
         | "updateModrinthInstall"
         | "removeModrinthInstall" => {
-            let _guard = INSTALL_LOCK.lock().unwrap();
             let update = action == "updateModrinthInstall";
             let result = (|| {
                 let id = util::arg(args, 0)?;
@@ -878,6 +905,31 @@ mod tests {
             &choices[1]
         );
         Ok(())
+    }
+    #[test]
+    fn require_confirmed_server_support_and_the_requested_platform() {
+        for side in [
+            Value::Null,
+            json!("unknown"),
+            json!("unsupported"),
+            json!(true),
+        ] {
+            assert!(!supports_server(&side));
+            assert!(!matches_server(
+                &json!({"server_side":side,"categories":["fabric"]}),
+                None
+            ));
+        }
+        let hit = json!({"server_side":"optional","client_side":"required","categories":["fabric","quilt"]});
+        assert!(matches_server(&hit, Some("fabric")));
+        assert!(!matches_server(&hit, Some("cardboard")));
+        let plugin = json!({"server_side":"required","categories":["spigot"]});
+        assert!(matches_server(&plugin, Some("cardboard")));
+        assert!(!matches_server(&plugin, Some("velocity")));
+        assert!(!matches_server(
+            &json!({"server_side":"optional"}),
+            Some("fabric")
+        ));
     }
     #[test]
     fn keeps_search_facets_in_separate_and_groups() {

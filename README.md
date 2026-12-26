@@ -7,7 +7,7 @@
 
 Manage Minecraft servers and Velocity proxies in a native Rust desktop app built with GPUI.
 
-This branch is the native preview of the slyphmp4 fork, based on [Catalyst 2.0.0](https://github.com/leifiyoo/catalyst/pull/86). For an isolated trial, pass a fresh folder with `--data-dir`.
+This branch is the native preview of the slyphmp4 fork. It builds on [the original Rust port](https://github.com/leifiyoo/catalyst/pull/86) and includes desktop fixes from [#87](https://github.com/leifiyoo/catalyst/pull/87) and [#88](https://github.com/leifiyoo/catalyst/pull/88).
 
 ## How it works
 
@@ -21,7 +21,18 @@ This branch is the native preview of the slyphmp4 fork, based on [Catalyst 2.0.0
 - Choose **Fabric** for stable, latest or pinned Loader versions. Server settings can switch versions and restore the previous launcher. Custom startup scripts are preserved.
 - Choose **Cardboard · Fabric + Plugins** to manage separate Mods and Plugins catalogs. Minecraft 26.2, 26.3 and 26.4 use [slyphmp4/Cardboard](https://github.com/slyphmp4/Cardboard/releases). Older versions through 26.1.x appear when a compatible stable official release and Fabric API are available. Stop the server before changing components. Component rollback leaves the world in place.
 - Choose **Velocity · Proxy** for a loopback proxy. Snapshots are optional. Stop both servers before linking a Paper or Purpur backend in **Network**. Share the proxy address. Unlinking restores the previous forwarding settings.
+- Modrinth checks server support and the selected loader, shows a preview of the files and dependencies, and protects managed components. Automatic version selection for updates keeps the current release channel or moves to a more stable one.
 - The console keeps bounded history per process. Memory is sampled independently of command feedback. TPS estimates from Minecraft tick times are labelled separately from direct TPS reports.
+
+## Try a Windows preview
+
+Open **Native checks** on the pull request. After a successful run, download the **Catalyst-Windows-x64-test** artifact and extract it. The portable preview is unsigned. Start it in PowerShell with a fresh data folder.
+
+```powershell
+.\catalyst.exe --data-dir .\Catalyst-Test
+```
+
+To test an existing world in isolation, import an exported server ZIP. A copy of the registry alone still points to the original server folders. Keep a separate backup before opening a live profile.
 
 ## Install
 

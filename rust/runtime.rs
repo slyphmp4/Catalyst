@@ -240,6 +240,18 @@ struct Stats {
 }
 
 impl Stats {
+    fn snapshot(&self) -> Value {
+        let mut data = json!(self);
+        if self.tps.is_some() {
+            data["tpsSource"] = json!(if self.tps_estimated {
+                "estimated"
+            } else {
+                "measured"
+            });
+        }
+        data
+    }
+
     fn players(&self) -> String {
         format!("{}/{}", self.player_count, self.max_players)
     }
@@ -273,7 +285,13 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         "getServerStats" => {
             let id = util::arg(args, 0)?;
             Ok(app.runtime.get(id).map_or(Value::Null, |instance| {
-                json!(instance.state.lock().unwrap().stats)
+                instance
+                    .state
+                    .lock()
+                    .unwrap()
+                    .stats
+                    .as_ref()
+                    .map_or(Value::Null, Stats::snapshot)
             }))
         }
         "refreshServerStatuses" => {
@@ -437,7 +455,7 @@ fn property(app: &Arc<App>, id: &str, key: &str) -> Option<u64> {
 
 fn publish_stats(app: &App, state: &State) {
     if let Some(stats) = &state.stats {
-        app.publish("serverStats", json!(stats));
+        app.publish("serverStats", stats.snapshot());
     }
 }
 
@@ -923,13 +941,13 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, na
                             .process(pid)
                             .map(|p| (p.memory() + 524_288) / 1_048_576)
                             .filter(|mb| *mb > 0);
-                        let heap_missing = state
-                            .last_memory_report
-                            .is_none_or(|last| now.duration_since(last) >= MEMORY_INTERVAL);
+                        let heap_expired = state.last_memory_report.is_some_and(|last| {
+                            now.duration_since(last) >= Duration::from_secs(60)
+                        });
                         let stats = state.stats.as_mut().expect("running processes have stats");
                         stats.process_memory_mb = process;
-                        if heap_missing {
-                            stats.memory_used_mb = process;
+                        if heap_expired {
+                            stats.memory_used_mb = None;
                         }
                     }
                 }
@@ -1273,6 +1291,34 @@ mod tests {
         let mut stdin = Vec::new();
         write_command(&mut stdin, STOP_COMMANDS).unwrap();
         assert_eq!(stdin, b"save-all flush\nstop\n");
+    }
+
+    #[test]
+    fn process_memory_and_measured_heap_keep_distinct_units_and_sources() {
+        let mut stats = Stats {
+            server_id: "test".into(),
+            tps: Some(19.9),
+            tps_estimated: false,
+            memory_used_mb: None,
+            process_memory_mb: Some(1330),
+            memory_max_mb: 2048,
+            online_players: vec![],
+            player_count: 0,
+            players_known: true,
+            max_players: 20,
+        };
+        let report = stats.snapshot();
+        assert_eq!(report["processMemoryMB"], 1330);
+        assert!(report["memoryUsedMB"].is_null());
+        assert_eq!(report["tpsSource"], "measured");
+        stats.memory_used_mb = Some(660);
+        stats.tps_estimated = true;
+        let report = stats.snapshot();
+        assert_eq!(report["memoryUsedMB"], 660);
+        assert_eq!(report["processMemoryMB"], 1330);
+        assert_eq!(report["tpsSource"], "estimated");
+        stats.tps = None;
+        assert!(stats.snapshot()["tpsSource"].is_null());
     }
 
     #[test]

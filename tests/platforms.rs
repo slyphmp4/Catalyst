@@ -299,8 +299,9 @@ fn loopback_cardboard() -> Result<()> {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 let stats = app.call("getServerStats", &json!([id]))?;
-                if stats["memoryUsedMB"].as_u64().unwrap_or_default() > 0
+                if stats["processMemoryMB"].as_u64().unwrap_or_default() > 0
                     && stats["tps"].as_f64().unwrap_or_default() > 0.0
+                    && matches!(stats["tpsSource"].as_str(), Some("measured" | "estimated"))
                 {
                     eprintln!("{action} {game} stats {stats}");
                     break;
