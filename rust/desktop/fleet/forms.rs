@@ -14,6 +14,7 @@ use gpui_kit::component::{
     Disableable, Icon, IconName, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
+    dialog::DialogId,
     input::{Input, InputEvent, InputState},
     progress::Progress,
 };
@@ -111,6 +112,7 @@ pub(super) struct Editor {
     invalid: Option<Field>,
     problem: Option<String>,
     done: Option<Done>,
+    dialog: Option<DialogId>,
 }
 
 struct Create {
@@ -214,6 +216,7 @@ impl Editor {
                 invalid: None,
                 problem: None,
                 done: Some(Box::new(done)),
+                dialog: None,
             }
         });
         if creating {
@@ -223,7 +226,8 @@ impl Editor {
             });
         }
         let initial_focus = Cell::new(true);
-        window.open_tray(cx, move |dialog, window, cx| {
+        let editor = view.clone();
+        let dialog = window.open_tray(cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 let editor = view.read(cx);
                 let focus = editor
@@ -243,6 +247,7 @@ impl Editor {
                 .keyboard(false)
                 .child(view.clone())
         });
+        editor.update(cx, |this, _| this.dialog = Some(dialog));
     }
 
     fn watch(
@@ -372,7 +377,14 @@ impl Editor {
             .and_then(|create| create.step.previous())
         {
             Some(step) => self.move_to(step, window, cx),
-            None => window.close_dialog(cx),
+            None => self.close(window, cx),
+        }
+    }
+
+    /// Closes this editor and nothing else: the prompt to quit Catalyst can be open above it.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.dialog.take() {
+            window.close_dialog_by_id(dialog, cx);
         }
     }
 
@@ -619,7 +631,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         use gpui_kit::component::notification::Notification;
-        window.close_dialog(cx);
+        self.close(window, cx);
         window.push_notification(
             if warning {
                 Notification::warning(message).autohide(false)

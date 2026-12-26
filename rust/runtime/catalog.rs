@@ -298,7 +298,7 @@ impl Download {
                 response.url().as_str() == self.url,
                 "Unexpected launcher redirect"
             );
-            util::limited_download(response, path, 128 * 1024 * 1024, progress)?;
+            util::download_response(response, path, 128 * 1024 * 1024, progress)?;
             zip::ZipArchive::new(File::open(path)?).context("Invalid server JAR")?;
         } else {
             util::download(app, &self.url, path, progress)?;

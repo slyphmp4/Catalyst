@@ -44,11 +44,12 @@ pub(super) fn resolve(app: &App, proxy: bool, version: &str, plugins: bool) -> R
         .context("Unknown Java requirement")?;
     Ok(base.max(major as u32))
 }
-use super::catalog::verify_digest;
+use super::catalog::{https, verify_digest};
 use crate::{App, util};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::Sha256;
 use std::{
     collections::HashSet,
@@ -103,7 +104,7 @@ fn parse_version(text: &str) -> Option<u32> {
     Some(major)
 }
 
-fn probe(path: &Path) -> Option<u32> {
+pub(super) fn probe(path: &Path) -> Option<u32> {
     let mut child = util::command(path)
         .arg("-version")
         .stdin(Stdio::null())
@@ -194,11 +195,19 @@ pub(super) fn discover(root: &Path) -> Vec<Java> {
         }
     }
     let mut found = HashSet::new();
-    let mut installed = paths
-        .into_iter()
-        .filter(|path| path.is_file() && found.insert(path.clone()))
-        .filter_map(|path| probe(&path).map(|version| Java { path, version }))
-        .collect::<Vec<_>>();
+    paths.retain(|path| path.is_file() && found.insert(path.clone()));
+    // Every probe starts a JVM. Running them together makes a server start wait for the
+    // slowest one instead of all of them.
+    let mut installed = thread::scope(|scope| {
+        let probes = paths
+            .into_iter()
+            .map(|path| scope.spawn(move || probe(&path).map(|version| Java { path, version })))
+            .collect::<Vec<_>>();
+        probes
+            .into_iter()
+            .filter_map(|probe| probe.join().ok().flatten())
+            .collect::<Vec<_>>()
+    });
     installed.sort_by_key(|java| std::cmp::Reverse(java.version));
     installed
 }
@@ -234,9 +243,14 @@ pub(super) fn java_home(bin: &Path) -> Option<PathBuf> {
 fn compatible(installed: u32, required: u32) -> bool {
     match required {
         8 | 16 => installed == required,
+        // Paper builds for Minecraft 1.12 to 1.16 refuse to start on Java 17 or later.
+        11 => (11..=16).contains(&installed),
         _ => installed >= required,
     }
 }
+
+/// A JDK is about 200 MB; the limit only stops a broken download from filling the disk.
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
@@ -291,31 +305,15 @@ fn install_managed(
     });
     let contents = stage.path().join("extracted");
     fs::create_dir(&contents)?;
-    let url = format!(
-        "https://api.adoptium.net/v3/assets/latest/{version}/hotspot?architecture={arch}&image_type=jdk&os={platform}&vendor=eclipse"
-    );
-    let metadata = super::catalog::metadata(app, &url)?;
-    let package = &metadata[0]["binary"]["package"];
-    let checksum = package["checksum"]
-        .as_str()
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .context("Missing Adoptium SHA-256")?;
-    let link = package["link"]
-        .as_str()
-        .filter(|url| {
-            url.starts_with(&format!(
-                "https://github.com/adoptium/temurin{version}-binaries/releases/download/"
-            ))
-        })
-        .context("Unknown JDK source")?;
+    let (url, checksum) = package(app, version, platform, arch)?;
     progress(Stage::Downloading, 0.0, Some(0), Some(0));
     let response = app
         .http
-        .get(link)
+        .get(url)
         .timeout(Duration::from_secs(600))
         .send()?
         .error_for_status()?;
-    util::download_response(response, &archive, |bytes, total| {
+    util::download_response(response, &archive, MAX_ARCHIVE_BYTES, |bytes, total| {
         let percent = total.filter(|&total| total != 0).map_or(0.0, |total| {
             (100.0 * bytes as f64 / total as f64).min(100.0)
         });
@@ -326,7 +324,7 @@ fn install_managed(
             Some(total.unwrap_or(0)),
         );
     })?;
-    verify_digest::<Sha256>(&archive, checksum, "Java SHA-256")?;
+    verify_digest::<Sha256>(&archive, &checksum, "Java SHA-256")?;
     progress(Stage::Extracting, 0.0, None, None);
     extract(&archive, &contents)?;
     let binary = java_binaries(&contents)
@@ -341,24 +339,62 @@ fn install_managed(
         "Downloaded Java runtime did not start or has the wrong version"
     );
     let relative = binary.strip_prefix(&contents)?;
-    let target = runtimes.join(format!("java-{version}"));
-    let previous = stage.path().join("previous");
-    if target.try_exists()? {
-        fs::rename(&target, &previous)?;
-    }
-    if let Err(e) = fs::rename(&contents, &target) {
-        if previous.try_exists()?
-            && let Err(restore) = fs::rename(&previous, &target)
-        {
-            bail!(
-                "Runtime replacement failed ({e}). Recovery required in {} ({restore})",
-                stage.keep().display()
-            );
-        }
-        return Err(e.into());
-    }
+    let target = free_runtime_folder(&runtimes, version);
+    fs::rename(&contents, &target)?;
     progress(Stage::Extracting, 100.0, None, None);
     Ok(target.join(relative))
+}
+
+/// The download address and SHA-256 of the newest release. The direct download endpoint
+/// redirects to GitHub, which doesn't send a checksum.
+fn package(app: &App, version: u32, platform: &str, arch: &str) -> Result<(String, String)> {
+    let releases: Value = app
+        .http
+        .get(format!(
+            "https://api.adoptium.net/v3/assets/latest/{version}/hotspot?architecture={arch}&image_type=jdk&os={platform}&vendor=eclipse"
+        ))
+        .timeout(Duration::from_secs(30))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let (url, checksum) = parse_package(&releases)
+        .with_context(|| format!("Java {version} isn't available for this system"))?;
+    ensure!(
+        url.starts_with(&format!(
+            "https://github.com/adoptium/temurin{version}-binaries/releases/download/"
+        )),
+        "Unknown JDK source"
+    );
+    ensure!(
+        checksum.len() == 64 && checksum.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Invalid Adoptium SHA-256"
+    );
+    Ok((url, checksum))
+}
+
+fn parse_package(releases: &Value) -> Result<(String, String)> {
+    let package = &releases[0]["binary"]["package"];
+    let text = |key: &str| {
+        package[key]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .with_context(|| format!("The Java release has no {key}"))
+    };
+    let url = text("link")?;
+    https(url)?;
+    Ok((url.to_owned(), text("checksum")?.to_owned()))
+}
+
+/// An existing folder may belong to a running server whose Java was only too busy to answer
+/// the version probe, so it is never replaced.
+fn free_runtime_folder(runtimes: &Path, version: u32) -> PathBuf {
+    let mut target = runtimes.join(format!("java-{version}"));
+    let mut suffix = 2;
+    while target.exists() {
+        target = runtimes.join(format!("java-{version}-{suffix}"));
+        suffix += 1;
+    }
+    target
 }
 
 #[cfg(windows)]
@@ -468,7 +504,30 @@ fn extract(archive: &Path, destination: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compatible, parse_version, required};
+    use super::{compatible, free_runtime_folder, parse_package, parse_version, required};
+    use serde_json::json;
+
+    #[test]
+    fn java_downloads_need_a_checksum_and_https() {
+        let release = |link: &str, checksum: &str| json!([{"binary": {"package": {"link": link, "checksum": checksum}}}]);
+        assert_eq!(
+            parse_package(&release("https://example.com/jdk.zip", "abc")).unwrap(),
+            ("https://example.com/jdk.zip".into(), "abc".into())
+        );
+        assert!(parse_package(&release("https://example.com/jdk.zip", "")).is_err());
+        assert!(parse_package(&release("http://example.com/jdk.zip", "abc")).is_err());
+        assert!(parse_package(&json!([])).is_err());
+    }
+
+    #[test]
+    fn a_new_runtime_never_replaces_an_existing_one() {
+        let runtimes = tempfile::tempdir().unwrap();
+        let first = free_runtime_folder(runtimes.path(), 21);
+        assert!(first.ends_with("java-21"));
+        std::fs::create_dir(&first).unwrap();
+        assert!(free_runtime_folder(runtimes.path(), 21).ends_with("java-21-2"));
+        assert!(first.is_dir());
+    }
 
     #[test]
     fn minecraft_java_boundaries_and_pre_releases() {
@@ -506,6 +565,8 @@ mod tests {
         assert!(compatible(16, 16));
         assert!(!compatible(17, 16));
         assert!(compatible(21, 17));
+        assert!(compatible(16, 11));
+        assert!(!compatible(17, 11));
         assert!(!compatible(17, 21));
     }
 }

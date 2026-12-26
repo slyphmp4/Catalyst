@@ -75,12 +75,18 @@ xdotool type --delay 50 "Gateway test"
 capture_window edited
 click_at 996 260
 capture_window saved
+grep -Fq 'Gateway test' "$profile/servers/proxy/velocity.toml"
 click_at 505 100
 capture_window network
 click_at 1022 340
 capture_window linked
+jq -e '.networks[0].backends[0].id=="hub"' "$profile/velocity-networks.json"
+grep -Eq '^online-mode=false' "$profile/servers/hub/server.properties"
 click_at 1022 340
 capture_window detached
+jq -e '[.networks[].backends[]] == []' "$profile/velocity-networks.json"
+grep -Eq '^online-mode=true' "$profile/servers/hub/server.properties"
+grep -Eq '^server-port=25590' "$profile/servers/hub/server.properties"
 open_command "create new"
 capture_window create
 xdotool key Escape

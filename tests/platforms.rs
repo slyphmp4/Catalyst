@@ -5,6 +5,15 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+// CI obtains the public release list once. No API credentials reach the
+// application or the downloaded JVM and server processes.
+fn cardboard_app(root: &std::path::Path) -> Result<std::sync::Arc<App>> {
+    if let Some(list) = std::env::var_os("CATALYST_TEST_RELEASES") {
+        fs::create_dir_all(root.join("cache"))?;
+        fs::copy(list, root.join("cache/cardboard-releases.json"))?;
+    }
+    App::new(root)
+}
 fn success(data: Value) -> Result<Value> {
     ensure!(data["success"] == true, "{data}");
     Ok(data)
@@ -66,7 +75,7 @@ fn velocity_proxy() -> Result<()> {
 #[ignore = "Live GitHub, Modrinth, Fabric and Adoptium"]
 fn cardboard_stack() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let app = App::new(dir.path())?;
+    let app = cardboard_app(dir.path())?;
     let available = app.call("listMinecraftVersions", &json!(["Cardboard"]))?;
     eprintln!("Verified catalog {available}");
     for game in ["26.2", "26.3", "26.4"] {
@@ -179,6 +188,17 @@ compression-level = -1
     success(action("backend", "attach")?)?;
     assert!(app.server("backend")?["proxyLink"]["primary"] == true);
     assert!(app.call("deleteServer", &json!(["proxy"])).is_err());
+    for id in ["proxy", "backend"] {
+        assert_eq!(app.server(id)?["velocityNetworkMember"], true);
+        let refused = app.call("restoreBackup", &json!([id, "earlier.zip"]))?;
+        assert_eq!(refused["success"], false);
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("Detach the Velocity network")
+        );
+    }
     assert!(
         app.call(
             "writeServerFile",
@@ -220,6 +240,9 @@ compression-level = -1
     );
     assert!(fs::read_to_string(backend.join("config/paper-global.yml"))?.contains("# do not drop"));
     assert!(app.server("backend")?["proxyLink"].is_null());
+    for id in ["proxy", "backend", "other"] {
+        assert_eq!(app.server(id)?["velocityNetworkMember"], false);
+    }
     Ok(())
 }
 
@@ -344,7 +367,7 @@ fn loopback_cardboard() -> Result<()> {
 #[ignore = "Downloads real mods and plugins to a temporary server without running them"]
 fn hybrid_catalogs() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let app = App::new(dir.path())?;
+    let app = cardboard_app(dir.path())?;
     let data = success(app.call(
         "createServer",
         &json!([{"name":"Hybrid catalogs","framework":"Cardboard","version":"26.2","ramMB":2048}]),

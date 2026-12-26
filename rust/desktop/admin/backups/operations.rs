@@ -55,6 +55,9 @@ impl Admin {
     }
 
     pub(super) fn restore_block(&self) -> Option<&'static str> {
+        if self.server["velocityNetworkMember"] == true {
+            return Some("Unlink the server in Network before restoring a backup.");
+        }
         if !self.stopped() {
             return Some("Stop the server before restoring a backup.");
         }
@@ -152,6 +155,11 @@ impl Admin {
                             && error.eq_ignore_ascii_case("backup cancelled") =>
                     {
                         Feedback::Saved("Backup cancelled.")
+                    }
+                    Err(error)
+                        if operation == Operation::Restore && error == "Restore cancelled" =>
+                    {
+                        Feedback::Saved("Restore cancelled.")
                     }
                     Err(message) => Feedback::fail(operation.phrase(), message),
                 };

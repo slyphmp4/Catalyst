@@ -115,8 +115,13 @@ pub fn decorate(app: &App, records: &mut [Value]) -> Result<()> {
     let data = load(app)?;
     for s in records {
         s["proxyLink"] = Value::Null;
+        s["velocityNetworkMember"] = Value::Bool(false);
         for n in &data.networks {
+            if s["id"] == n.proxy_id {
+                s["velocityNetworkMember"] = Value::Bool(true);
+            }
             if let Some((i, b)) = n.backends.iter().enumerate().find(|(_, b)| s["id"] == b.id) {
+                s["velocityNetworkMember"] = Value::Bool(true);
                 s["proxyLink"] =
                     json!({"proxyId":n.proxy_id,"alias":b.alias,"port":b.port,"primary":i==0});
             }

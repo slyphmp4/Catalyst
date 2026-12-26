@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
     process::{Child, Stdio},
@@ -39,6 +39,9 @@ struct Tunnel {
 }
 
 const BINARY: &str = if cfg!(windows) { "ngrok.exe" } else { "ngrok" };
+/// The ngrok agent is about 30 MB; this only stops a broken download from filling the disk.
+const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn binary(app: &App) -> PathBuf {
@@ -95,7 +98,7 @@ fn install(app: &App, publish_progress: bool) -> Result<()> {
         "Ngrok downloads must use HTTPS"
     );
     let mut last = None;
-    util::download_response(response, &zip_path, |bytes, total| {
+    util::download_response(response, &zip_path, MAX_BINARY_BYTES, |bytes, total| {
         if !publish_progress {
             return;
         }
@@ -118,7 +121,10 @@ fn install(app: &App, publish_progress: bool) -> Result<()> {
         "Invalid ngrok executable entry"
     );
     let staged = staging.path().join(BINARY);
-    io::copy(&mut entry, &mut fs::File::create(&staged)?)?;
+    let mut output = fs::File::create(&staged)?;
+    let size = io::copy(&mut (&mut entry).take(MAX_BINARY_BYTES + 1), &mut output)?;
+    ensure!(size <= MAX_BINARY_BYTES, "The ngrok download is too large");
+    drop(output);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -155,13 +161,10 @@ fn censored(token: &str) -> String {
 }
 
 fn censored_config(app: &App) -> Option<String> {
-    let mut paths = vec![config(app), app.root.join("ngrok/ngrok.yml")];
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        paths.push(PathBuf::from(home).join(".ngrok2/ngrok.yml"));
-    }
-    paths
-        .into_iter()
-        .find_map(|path| Some(censored(parse_token(&fs::read_to_string(path).ok()?)?)))
+    // Only the file tunnels are started with: a token from anywhere else would look
+    // configured while sharing fails, and could not be removed here.
+    let contents = fs::read_to_string(config(app)).ok()?;
+    parse_token(&contents).map(censored)
 }
 
 fn has_token(app: &App) -> bool {
@@ -172,14 +175,79 @@ fn redact(message: &str, token: &str) -> String {
     message.replace(token, "[redacted]")
 }
 
+/// The configuration with its authtoken replaced or added; everything else stays as it is.
+fn with_token(contents: &str, token: &str) -> String {
+    let key = |line: &str| {
+        line.trim_start()
+            .split_once(':')
+            .map(|(key, value)| (key.trim_end().to_owned(), value.trim().to_owned()))
+    };
+    let mut lines: Vec<String> = contents.lines().map(str::to_owned).collect();
+    let position = |lines: &[String], names: &[&str]| {
+        lines
+            .iter()
+            .position(|line| key(line).is_some_and(|(key, _)| names.contains(&key.as_str())))
+    };
+    if let Some(index) = position(&lines, &["authtoken", "auth_token"]) {
+        let line = &lines[index];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        lines[index] = format!("{indent}authtoken: {token}");
+    } else {
+        // Version 3 files keep the token in their "agent" section, older ones at the top level.
+        let version = lines
+            .iter()
+            .filter_map(|line| key(line))
+            .find(|(key, _)| key == "version")
+            .map(|(_, version)| version);
+        if version.is_some_and(|version| version.trim_matches(['\'', '"']).starts_with('3')) {
+            let agent = position(&lines, &["agent"]).unwrap_or_else(|| {
+                lines.push("agent:".into());
+                lines.len() - 1
+            });
+            let indent = lines
+                .get(agent + 1)
+                .map(|line| line.len() - line.trim_start().len())
+                .filter(|indent| *indent > 0)
+                .unwrap_or(4);
+            lines.insert(
+                agent + 1,
+                format!("{}authtoken: {token}", " ".repeat(indent)),
+            );
+        } else {
+            if position(&lines, &["version"]).is_none() {
+                lines.insert(0, "version: 2".into());
+            }
+            lines.push(format!("authtoken: {token}"));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Writes the token into the configuration itself instead of passing it to
+/// `ngrok config add-authtoken`, because every program can read the arguments of another one.
 fn configure_at(app: &App, token: &str, path: &Path) -> Result<()> {
-    fs::create_dir_all(path.parent().context("No ngrok configuration directory")?)?;
-    let result = util::command(binary(app))
-        .args(["config", "add-authtoken", token, "--config"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()?;
+    let directory = path.parent().context("No ngrok configuration directory")?;
+    fs::create_dir_all(directory)?;
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    // Temporary files are private to this user on Unix, and the mode stays after the rename.
+    let mut staged = tempfile::Builder::new()
+        .suffix(".yml")
+        .tempfile_in(directory)?;
+    staged.write_all(with_token(&contents, token).as_bytes())?;
+    staged.as_file().sync_all()?;
+    let result = util::output(
+        util::command(binary(app))
+            .args(["config", "check", "--config"])
+            .arg(staged.path()),
+        CONFIG_TIMEOUT,
+    )
+    .context("Ngrok could not check the configuration")?;
     if result.status.success() {
+        staged.persist(path).map_err(|error| error.error)?;
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -308,17 +376,36 @@ pub(crate) fn reserved(app: &App, id: &str, port: u16) -> bool {
         .iter()
         .any(|(s, t)| s == id || t.port == port)
 }
-fn start(app: &Arc<App>, server_id: &str, port: u16) -> Result<String> {
-    let port = crate::velocity::tunnel_port(app, server_id, port)?;
-    ensure!(port != 0, "Invalid port number");
+fn enabled(app: &App) -> bool {
+    util::read_json(&settings(app)).is_ok_and(|data| data["enabled"].as_bool() == Some(true))
+}
+
+pub(crate) fn start_automatic(app: &Arc<App>, server_id: &str) -> Result<()> {
+    share_if_enabled(app, server_id, || start(app, server_id).map(|_| ()))
+}
+
+fn share_if_enabled(app: &App, server_id: &str, launch: impl FnOnce() -> Result<()>) -> Result<()> {
+    if !crate::velocity::linked(app, server_id)?
+        && enabled(app)
+        && has_token(app)
+        && app.server(server_id)?["useNgrok"].as_bool() != Some(false)
+    {
+        launch()?;
+    }
+    Ok(())
+}
+
+fn start(app: &Arc<App>, server_id: &str) -> Result<String> {
     let path = config(app);
-    let (id, mut output) = {
+    let (id, port, mut output) = {
         let mut state = app.ngrok.state.lock().unwrap();
         ensure!(!state.shutting_down, "Catalyst is shutting down");
-        ensure!(
-            app.runtime.accepts_tunnel(server_id),
-            "Server is not running"
-        );
+        let port = app
+            .runtime
+            .running_port(server_id)
+            .context("Server is not running")?;
+        ensure!(port != 0, "Invalid server port.");
+        crate::velocity::check_tunnel(app, server_id, port)?;
         if let Some(tunnel) = state.tunnels.get_mut(server_id) {
             if tunnel.child.try_wait()?.is_none() {
                 let address = tunnel
@@ -361,7 +448,7 @@ fn start(app: &Arc<App>, server_id: &str, port: u16) -> Result<String> {
                 port,
             },
         );
-        (id, BufReader::new(output))
+        (id, port, BufReader::new(output))
     };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -468,7 +555,7 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
                 .as_u64()
                 .and_then(|p| u16::try_from(p).ok())
                 .context("Invalid port number");
-            match port.and_then(|port| start(app, server_id, port)) {
+            match port.and_then(|_| start(app, server_id)) {
                 Ok(address) => json!({"success": true, "publicUrl": address}),
                 Err(error) => flag(Err(error), "success"),
             }
@@ -486,10 +573,7 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         ),
         "isNgrokAuthtokenConfigured" => json!(has_token(app)),
         "getNgrokAuthtokenCensored" => json!(censored_config(app)),
-        "isNgrokEnabled" => json!(
-            util::read_json(&settings(app))
-                .is_ok_and(|data| data["enabled"].as_bool() == Some(true))
-        ),
+        "isNgrokEnabled" => json!(enabled(app)),
         "setNgrokEnabled" => {
             let enabled = args[0]
                 .as_bool()
@@ -500,7 +584,11 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
         }
         "removeNgrokAuthtoken" => {
             let _guard = app.ngrok.configuration.lock().unwrap();
-            flag(fs::remove_file(config(app)).map_err(Into::into), "success")
+            let removed = match fs::remove_file(config(app)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+                _ => Ok(()),
+            };
+            flag(removed, "success")
         }
         _ => bail!("Unknown ngrok command: {action}"),
     };
@@ -568,6 +656,77 @@ mod tests {
     }
 
     #[test]
+    fn automatic_sharing_requires_global_settings_and_honors_the_server_opt_out() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let server = temp.path().join("server");
+        fs::create_dir(&server)?;
+        app.insert_server(json!({"id": "test", "name": "Test", "serverPath": server, "framework": "Vanilla", "version": "1.21"}))?;
+        let mut launches = 0;
+        share_if_enabled(&app, "test", || {
+            launches += 1;
+            Ok(())
+        })?;
+        util::write_json(&settings(&app), &json!({"enabled": true}))?;
+        share_if_enabled(&app, "test", || {
+            launches += 1;
+            Ok(())
+        })?;
+        assert_eq!(launches, 0);
+
+        let config = config(&app);
+        fs::create_dir_all(config.parent().unwrap())?;
+        fs::write(config, "authtoken: fixture_token")?;
+        share_if_enabled(&app, "test", || {
+            launches += 1;
+            Ok(())
+        })?;
+        assert_eq!(launches, 1);
+        app.patch_server("test", json!({"useNgrok": false}))?;
+        share_if_enabled(&app, "test", || {
+            launches += 1;
+            Ok(())
+        })?;
+        assert_eq!(launches, 1);
+        app.patch_server("test", json!({"useNgrok": true}))?;
+        share_if_enabled(&app, "test", || {
+            launches += 1;
+            Ok(())
+        })?;
+        assert_eq!(launches, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn shows_and_removes_only_the_token_that_tunnels_use() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let path = config(&app);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(
+            temp.path().join("ngrok/ngrok.yml"),
+            "authtoken: unused_value_7654321",
+        )?;
+        assert_eq!(
+            call(&app, "getNgrokAuthtokenCensored", &json!([]))?,
+            Value::Null
+        );
+        fs::write(&path, "authtoken: sensitive_value_1234567")?;
+        assert_eq!(
+            call(&app, "getNgrokAuthtokenCensored", &json!([]))?,
+            "****_****_****_1234567"
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                call(&app, "removeNgrokAuthtoken", &json!([]))?["success"],
+                true
+            );
+            assert!(!path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn token_displays_only_the_trailing_suffix_and_never_appears_in_errors() {
         let token = "sensitive_value_1234567";
         let config = format!("# authtoken: ignored\nagent:\n  authtoken: '{token}' # comment\n");
@@ -580,6 +739,30 @@ mod tests {
             "Token [redacted] rejected: [redacted]"
         );
         assert_eq!(parse_token("authtoken: # empty\n"), None);
+    }
+
+    #[test]
+    fn saving_a_token_keeps_the_rest_of_the_configuration() {
+        for (before, after) in [
+            ("", "version: 2\nauthtoken: new\n"),
+            ("version: 2\n", "version: 2\nauthtoken: new\n"),
+            (
+                "version: 2\nauthtoken: old # mine\nregion: eu\n",
+                "version: 2\nauthtoken: new\nregion: eu\n",
+            ),
+            (
+                "version: \"3\"\nagent:\n  authtoken: old\n  region: eu\n",
+                "version: \"3\"\nagent:\n  authtoken: new\n  region: eu\n",
+            ),
+            (
+                "version: 3\nagent:\n  region: eu\n",
+                "version: 3\nagent:\n  authtoken: new\n  region: eu\n",
+            ),
+            ("version: 3\n", "version: 3\nagent:\n    authtoken: new\n"),
+        ] {
+            assert_eq!(with_token(before, "new"), after);
+            assert_eq!(parse_token(&with_token(before, "new")), Some("new"));
+        }
     }
 
     #[test]

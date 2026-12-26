@@ -93,7 +93,7 @@ pub fn fetch_loader(app: &App, version: &str, path: &Path) -> Result<()> {
     );
     let response = app.http.get(&url).send()?.error_for_status()?;
     ensure!(response.url().as_str() == url, "Untrusted loader redirect");
-    util::limited_download(response, path, 16 * 1024 * 1024, |_, _| {})?;
+    util::download_response(response, path, 16 * 1024 * 1024, |_, _| {})?;
     let meta = inspect(path)?;
     ensure!(
         meta[0]["id"] == "fabricloader" && meta[0]["version"] == version,

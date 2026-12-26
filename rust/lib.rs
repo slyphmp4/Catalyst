@@ -20,6 +20,8 @@ pub mod util;
 mod velocity;
 pub use velocity::can_link_backend;
 
+pub use backups::{DEFAULT_BACKUP_HOURS, valid_backup_interval};
+
 pub struct App {
     root: PathBuf,
     http: reqwest::blocking::Client,
@@ -28,6 +30,7 @@ pub struct App {
     ngrok: ngrok::Ngrok,
     network: Mutex<()>,
     store: Mutex<()>,
+    file_edits: Mutex<()>,
     events: Mutex<HashMap<String, (u64, Value)>>,
     updates: updates::Updates,
 }
@@ -62,6 +65,7 @@ impl App {
             ngrok: Default::default(),
             network: Default::default(),
             store: Default::default(),
+            file_edits: Default::default(),
             events: Default::default(),
             updates: Default::default(),
         }))
@@ -139,36 +143,7 @@ impl App {
         if started["success"].as_bool() != Some(true) {
             return Ok(started);
         }
-        let sharing = || -> Result<()> {
-            if velocity::linked(self, id)?
-                || ngrok::call(self, "isNgrokEnabled", &Value::Null)?.as_bool() != Some(true)
-                || ngrok::call(self, "isNgrokAuthtokenConfigured", &Value::Null)?.as_bool()
-                    != Some(true)
-            {
-                return Ok(());
-            }
-            let properties = store::call(self, "getServerProperties", args)?;
-            let port = properties
-                .as_array()
-                .and_then(|values| {
-                    values
-                        .iter()
-                        .find(|value| value["key"].as_str() == Some("server-port"))
-                })
-                .and_then(|property| property["value"].as_str()?.parse::<u16>().ok())
-                .unwrap_or(25565);
-            let result = ngrok::call(self, "startNgrok", &json!([id, port]))?;
-            if result["success"].as_bool() == Some(false) {
-                bail!(
-                    "{}",
-                    result["error"]
-                        .as_str()
-                        .unwrap_or("Couldn't start the public tunnel")
-                );
-            }
-            Ok(())
-        };
-        if let Err(error) = sharing() {
+        if let Err(error) = ngrok::start_automatic(self, id) {
             started["tunnelWarning"] =
                 json!(format!("The server started, but sharing failed: {error:#}"));
         }
@@ -184,8 +159,15 @@ impl App {
     }
 
     pub fn shutdown(self: &Arc<Self>) {
+        self.backups.close();
         ngrok::shutdown(self);
         runtime::shutdown(self);
+        self.backups.wait_until_idle();
+    }
+
+    /// The backup, restore or export that quitting would cancel, if someone started one.
+    pub fn lost_on_quit(&self) -> Option<&'static str> {
+        self.backups.lost_on_quit()
     }
 
     /// Hands a manually queued update to Bach after the desktop has shut down.
@@ -230,6 +212,7 @@ impl App {
             | "openServerFolder"
             | "listServerFiles"
             | "readServerFile"
+            | "createServerFile"
             | "writeServerFile"
             | "deleteServerFile"
             | "renameServerFile"
@@ -302,10 +285,13 @@ impl App {
                 Ok(json!(path))
             }
             "pickJavaPath" => {
-                let dialog = rfd::FileDialog::new().set_title("Choose the Java executable");
-                #[cfg(windows)]
-                let dialog = dialog.add_filter("Programs", &["exe"]);
-                Ok(json!(dialog.pick_file()))
+                let path = {
+                    let dialog = rfd::FileDialog::new().set_title("Choose the Java executable");
+                    #[cfg(windows)]
+                    let dialog = dialog.add_filter("Programs", &["exe"]);
+                    dialog.pick_file()
+                };
+                Ok(json!(path))
             }
             _ => bail!("Unknown Catalyst operation: {action}"),
         }

@@ -39,68 +39,100 @@ fn source(game: &str) -> Option<&'static str> {
 }
 type Catalog = HashMap<String, (Instant, Arc<Vec<Value>>)>;
 static CACHE: LazyLock<Mutex<Catalog>> = LazyLock::new(Default::default);
+const RELEASE_TTL: Duration = Duration::from_secs(300);
+const RELEASE_BYTES: u64 = 8 * 1024 * 1024;
+const RELEASE_FILE: &str = "cache/cardboard-releases.json";
+
+fn cached_releases(file: &Path) -> Option<Vec<Value>> {
+    let modified = fs::symlink_metadata(file).ok()?.modified().ok()?;
+    if modified.elapsed().ok()? >= RELEASE_TTL {
+        return None;
+    }
+    let bytes = transaction::bytes(file, RELEASE_BYTES).ok()?;
+    let releases: Vec<Value> = serde_json::from_slice(&bytes).ok()?;
+    (!releases.is_empty() && releases.len() <= 2000).then_some(releases)
+}
+
+/// Reuse the short-lived public list across launches. The asset origin, size,
+/// version and SHA-256 are checked identically for cached and fresh metadata.
+fn fork_releases(app: &App) -> Result<Vec<Value>> {
+    let cache = util::safe_path(&app.root, RELEASE_FILE).ok();
+    if let Some(releases) = cache.as_deref().and_then(cached_releases) {
+        return Ok(releases);
+    }
+    let mut all = vec![];
+    for page in 1..=20 {
+        let releases = catalog::metadata(
+            app,
+            &format!(
+                "https://api.github.com/repos/slyphmp4/Cardboard/releases?per_page=100&page={page}"
+            ),
+        )?;
+        let Value::Array(mut releases) = releases else {
+            bail!("Missing Cardboard release list");
+        };
+        let last = releases.len() < 100;
+        all.append(&mut releases);
+        if last {
+            break;
+        }
+    }
+    if let Some(cache) = cache
+        && !all.is_empty()
+    {
+        let _ = util::write_json(&cache, &all);
+    }
+    Ok(all)
+}
+
 fn catalog_data(app: &App, project: &str) -> Result<Arc<Vec<Value>>> {
     if let Some((at, data)) = CACHE.lock().unwrap().get(project)
-        && at.elapsed() < Duration::from_secs(300)
+        && at.elapsed() < RELEASE_TTL
     {
         return Ok(data.clone());
     }
     let mut list = vec![];
     if project == "fork" {
-        for page in 1..=20 {
-            let releases = catalog::metadata(
-                app,
-                &format!(
-                    "https://api.github.com/repos/slyphmp4/Cardboard/releases?per_page=100&page={page}"
-                ),
-            )?;
-            let releases = releases
+        for r in fork_releases(app)? {
+            if r["prerelease"] != false || r["draft"] != false {
+                continue;
+            }
+            let Some(tag) = r["tag_name"].as_str() else {
+                continue;
+            };
+            let version = tag.strip_prefix('v').unwrap_or(tag);
+            let Some((game, patch)) = version.rsplit_once('.') else {
+                continue;
+            };
+            if source(game) != Some("fork") || patch.parse::<u32>().is_err() {
+                continue;
+            }
+            let name = format!("Cardboard-{version}.jar");
+            let url =
+                format!("https://github.com/slyphmp4/Cardboard/releases/download/{tag}/{name}");
+            let mut assets = r["assets"]
                 .as_array()
-                .context("Missing Cardboard release list")?;
-            for r in releases {
-                if r["prerelease"] != false || r["draft"] != false {
-                    continue;
-                }
-                let Some(tag) = r["tag_name"].as_str() else {
-                    continue;
-                };
-                let version = tag.strip_prefix('v').unwrap_or(tag);
-                let Some((game, patch)) = version.rsplit_once('.') else {
-                    continue;
-                };
-                if source(game) != Some("fork") || patch.parse::<u32>().is_err() {
-                    continue;
-                }
-                let name = format!("Cardboard-{version}.jar");
-                let url =
-                    format!("https://github.com/slyphmp4/Cardboard/releases/download/{tag}/{name}");
-                let mut assets = r["assets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|a| a["name"] == name && a["state"] == "uploaded");
-                let Some(asset) = assets.next() else { continue };
-                let Some(hash) = asset["digest"]
-                    .as_str()
-                    .and_then(|h| h.strip_prefix("sha256:"))
-                else {
-                    continue;
-                };
-                if assets.next().is_some()
-                    || asset["browser_download_url"] != url
-                    || hash.len() != 64
-                    || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-                    || !asset["size"]
-                        .as_u64()
-                        .is_some_and(|s| (1..=134217728).contains(&s))
-                {
-                    continue;
-                }
-                list.push(json!({"id":"fork","project_id":CARD,"version_number":version,"game_versions":[game],"file":{"url":url,"size":asset["size"],"sha256":hash}}));
+                .into_iter()
+                .flatten()
+                .filter(|a| a["name"] == name && a["state"] == "uploaded");
+            let Some(asset) = assets.next() else { continue };
+            let Some(hash) = asset["digest"]
+                .as_str()
+                .and_then(|h| h.strip_prefix("sha256:"))
+            else {
+                continue;
+            };
+            if assets.next().is_some()
+                || asset["browser_download_url"] != url
+                || hash.len() != 64
+                || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+                || !asset["size"]
+                    .as_u64()
+                    .is_some_and(|s| (1..=134217728).contains(&s))
+            {
+                continue;
             }
-            if releases.len() < 100 {
-                break;
-            }
+            list.push(json!({"id":"fork","project_id":CARD,"version_number":version,"game_versions":[game],"file":{"url":url,"size":asset["size"],"sha256":hash}}));
         }
         list.sort_by_key(|r| {
             std::cmp::Reverse(catalog::release_key(r["version_number"].as_str().unwrap()))
@@ -337,7 +369,7 @@ fn fetch(app: &App, path: &Path, v: &Value, id: &str) -> Result<Vec<Value>> {
                 Err(e) => return Err(e.into()),
             }
         };
-        util::limited_download(response, path, 128 * 1024 * 1024, |_, _| {})?;
+        util::download_response(response, path, 128 * 1024 * 1024, |_, _| {})?;
         ensure!(
             file["size"] == fs::metadata(path)?.len(),
             "Incomplete Cardboard download"
@@ -578,6 +610,24 @@ fn publish(app: &App, root: &Path, game: &str, action: &str) -> Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_fresh_release_lists_can_be_reused() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let file = profile.path().join("releases.json");
+        for bad in ["null", "[]", "{}", "[{"] {
+            fs::write(&file, bad)?;
+            assert!(cached_releases(&file).is_none());
+        }
+        let releases = vec![json!({"tag_name":"26.4.3"})];
+        util::write_json(&file, &releases)?;
+        assert_eq!(cached_releases(&file).unwrap(), releases);
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(std::time::SystemTime::now() - RELEASE_TTL)?;
+        assert!(cached_releases(&file).is_none());
+        Ok(())
+    }
     #[test]
     fn only_listed_games_use_the_fork() {
         for game in ["26.2", "26.3", "26.4"] {

@@ -28,6 +28,12 @@ impl Overview {
             )
             .child(
                 icon("export", "icons/download.svg", "Export as ZIP")
+                    .disabled(self.working || matches!(status, "Online" | "Starting" | "Stopping"))
+                    .tooltip(if matches!(status, "Online" | "Starting" | "Stopping") {
+                        "Stop the server before exporting."
+                    } else {
+                        "Export as ZIP"
+                    })
                     .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
             )
             .when(status == "Online", |ui| {
@@ -94,7 +100,7 @@ impl Overview {
         let mut bar = row().gap_2().min_w_0();
         if let Some(address) = address {
             let hidden = design::addresses_hidden(cx) && !self.reveal;
-            bar = bar.child(address_chip(address, hidden, p));
+            bar = bar.child(address_chip(address, hidden, online && !sharing, p));
             if design::addresses_hidden(cx) {
                 bar = bar.child(
                     Button::new("reveal-address")
@@ -142,59 +148,127 @@ impl Overview {
     }
 }
 
+fn ram(mb: u64) -> String {
+    if mb < 1024 {
+        format!("{mb} MB")
+    } else if mb.is_multiple_of(1024) {
+        format!("{} GB", mb / 1024)
+    } else {
+        format!("{:.1} GB", mb as f64 / 1024.)
+    }
+}
+
 impl Render for Overview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let online = text(&self.record, "status") == "Online";
-        let metric = |key: &str, unit: &str, digits: usize| {
-            self.stats[key]
-                .as_f64()
-                .filter(|_| online)
-                .map_or("—".into(), |n| format!("{n:.digits$}\u{a0}{unit}"))
+        let proxy = self.record["framework"] == "Velocity";
+        let live = |key: &str| self.stats[key].as_u64().filter(|_| online);
+        let players = match (online && self.stats["playersKnown"] != false, proxy) {
+            (false, _) => "—".into(),
+            (true, true) => live("playerCount").map_or("—".into(), |n| n.to_string()),
+            (true, false) => text(&self.record, "players").replace(' ', ""),
         };
-        let players = match (
-            online && self.stats["playersKnown"] != false,
-            text(&self.record, "players"),
-        ) {
-            (true, value) if !value.is_empty() => value.replace(' ', ""),
-            _ => "—".into(),
+        let resident = live("processMemoryMB");
+        let used = resident.or_else(|| live("memoryUsedMB"));
+        let limit = live("memoryMaxMB").or_else(|| self.record["ramMB"].as_u64());
+        let source = if resident.is_some() {
+            "Process RAM"
+        } else if used.is_some() {
+            "JVM heap"
+        } else {
+            "Memory"
         };
+        let limit = limit.map_or_else(
+            || source.into(),
+            |mb| format!("{} · {} heap limit", source, ram(mb)),
+        );
+        let tick = self.stats["tps"].as_f64().filter(|_| online);
         let stats = [
-            ("Players", players),
-            ("Memory", metric("memoryUsedMB", "MB", 0)),
-            if self.record["framework"] == "Velocity" {
-                ("Proxy port", self.port().to_string())
+            (
+                "Players now",
+                players,
+                if !online {
+                    "Server offline"
+                } else if proxy && self.stats["playersKnown"] != true {
+                    "Waiting for player count"
+                } else if proxy {
+                    "Connected to proxy"
+                } else {
+                    "Live player count"
+                }
+                .to_owned(),
+                Hsla::from(rgb(0x5782ee)),
+            ),
+            (
+                "Memory usage",
+                used.map_or("—".into(), ram),
+                limit,
+                Hsla::from(rgb(0x9871dc)),
+            ),
+            if proxy {
+                (
+                    "Proxy port",
+                    self.port().to_string(),
+                    text(&self.record, "status").to_owned(),
+                    p.positive,
+                )
             } else {
                 (
-                    if self.stats["tpsEstimated"] == true {
-                        "TPS (est.)"
+                    "Tick rate",
+                    tick.map_or("—".into(), |tps| format!("{tps:.1} TPS")),
+                    if tick.is_some() && self.stats["tpsEstimated"] == true {
+                        "Estimated from tick time"
+                    } else if online && tick.is_none() {
+                        "Waiting for tick data"
                     } else {
-                        "TPS"
-                    },
-                    metric("tps", "", 1),
+                        "20.0 TPS is ideal"
+                    }
+                    .to_owned(),
+                    p.positive,
                 )
             },
-            ("Storage", self.disk.map_or("—".into(), design::size)),
+            (
+                "Storage",
+                self.disk.map_or("—".into(), design::size),
+                "Server files on disk".into(),
+                p.muted,
+            ),
         ];
-        let tiles = row()
-            .gap_3()
-            .flex_shrink_0()
-            .children(stats.into_iter().map(|(title, value)| {
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .px_4()
-                    .py_3()
-                    .rounded(px(14.))
-                    .bg(p.panel)
-                    .child(
-                        typography(TypeRole::Footnote)
-                            .text_color(p.muted)
-                            .child(title),
-                    )
-                    .child(typography(TypeRole::Headline).truncate().child(value))
-            }));
+        let tiles =
+            row()
+                .gap_3()
+                .flex_shrink_0()
+                .children(stats.into_iter().enumerate().map(
+                    |(i, (title, value, detail, color))| {
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .px_4()
+                            .py_3()
+                            .rounded(px(14.))
+                            .bg(p.panel)
+                            .child(
+                                typography(TypeRole::Footnote)
+                                    .text_color(p.muted)
+                                    .child(title),
+                            )
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(typography(TypeRole::Headline).truncate().child(value))
+                                    .children(self.history.chart(i, color)),
+                            )
+                            .child(
+                                typography(TypeRole::Footnote)
+                                    .text_color(p.muted)
+                                    .truncate()
+                                    .child(detail),
+                            )
+                    },
+                ));
         let console = column()
             .flex_1()
             .min_h(px(190.))
@@ -216,17 +290,15 @@ impl Render for Overview {
                         })
                     })
                     .children(self.logs.iter().enumerate().map(|(index, line)| {
-                        let color = match text(line, "type") {
-                            "stderr" => p.danger,
-                            "system" => p.muted,
-                            _ => p.text,
+                        let color = match line.kind {
+                            console::Kind::Error => p.danger,
+                            console::Kind::System => p.muted,
+                            console::Kind::Output => p.text,
                         };
                         // One selectable run per line, time included, so copied text
                         // reads like the log file. Lines never shrink: the scroll column
                         // would squeeze a wrapped line to its minimum height and the next
                         // line would paint over it.
-                        let (body, highlights) =
-                            console::selectable(clock(line), text(line, "text"), color, p.tertiary);
                         div()
                             .w_full()
                             .flex_shrink_0()
@@ -235,9 +307,12 @@ impl Render for Overview {
                             .child(
                                 // Each line is its own run; the window's selection joins
                                 // them in reading order when a drag crosses lines.
-                                gpui_kit::base::SelectableText::new(("console-line", index), body)
-                                    .document_order(index as u64)
-                                    .highlights(highlights),
+                                gpui_kit::base::SelectableText::new(
+                                    ("console-line", index),
+                                    line.text.clone(),
+                                )
+                                .document_order(index as u64)
+                                .highlights(line.highlights(p.tertiary)),
                             )
                     })),
             )
@@ -302,11 +377,16 @@ impl Render for Overview {
 /// The server address as a quiet chip; clicking copies it.
 /// The join address as a copy button; copying always gives the real address, even
 /// while it is masked on screen.
-fn address_chip(address: String, hidden: bool, p: Palette) -> Button {
+fn address_chip(address: String, hidden: bool, configured: bool, p: Palette) -> Button {
     let shown = if hidden {
         design::mask_address(&address)
     } else {
         address.clone()
+    };
+    let shown = if configured {
+        format!("Configured: {shown}")
+    } else {
+        shown
     };
     Button::new("copy-address")
         .ghost()
@@ -315,7 +395,11 @@ fn address_chip(address: String, hidden: bool, p: Palette) -> Button {
         .px_4()
         .bg(p.panel)
         .accessibility_label("Copy address")
-        .tooltip("Copy address")
+        .tooltip(if configured {
+            "Copy configured address. Port changes take effect after restart."
+        } else {
+            "Copy address"
+        })
         .child(
             row()
                 .gap_2()
@@ -328,12 +412,4 @@ fn address_chip(address: String, hidden: bool, p: Palette) -> Button {
                 .child(typography(TypeRole::RowTitle).child(shown)),
         )
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
-}
-
-pub(super) fn clock(line: &Value) -> &str {
-    let stamp = text(line, "timestamp");
-    stamp
-        .split_once('T')
-        .and_then(|(_, time)| time.get(..8))
-        .unwrap_or(stamp)
 }

@@ -286,6 +286,70 @@ fn find_version(
         .context("No compatible build for this Minecraft version and loader")
 }
 
+fn channel(version: &Value) -> u8 {
+    match text(version, "version_type") {
+        Some("release") => 0,
+        Some("beta") => 1,
+        _ => 2,
+    }
+}
+
+/// Keep explicit builds, including hotfixes absent from the filtered list,
+/// until a newer build at least as stable is available for this server.
+fn update_candidate<'a>(
+    candidates: &'a [Value],
+    current: &'a Value,
+    loader: &str,
+    game: Option<&str>,
+) -> Result<&'a Value> {
+    let date = published(current).context("Cannot verify the installed build date")?;
+    Ok(candidates
+        .iter()
+        .filter(|v| {
+            v["project_id"] == current["project_id"]
+                && channel(v) <= channel(current)
+                && published(v).is_some_and(|stamp| stamp > date)
+                && validation::eligible(v, Some(loader), game)
+                && validation::artifact(v, Some(loader)).is_some()
+        })
+        .max_by_key(|v| published(v))
+        .unwrap_or(current))
+}
+
+fn find_update(
+    app: &App,
+    id: &str,
+    installed: &str,
+    loader: &str,
+    game: Option<&str>,
+) -> Result<Value> {
+    ensure!(
+        validation::valid_id(id) && validation::valid_id(installed),
+        "Invalid installed project"
+    );
+    let list = versions(app, id, Some(loader), game)?;
+    let builds = array(&list)?;
+    let details;
+    let current = if let Some(v) = builds.iter().find(|v| v["id"] == installed) {
+        v
+    } else {
+        details = cached(app, endpoint(&["version", installed])?)
+            .context("Cannot verify the installed build. Your current files were kept.")?;
+        details.as_ref()
+    };
+    ensure!(
+        current["id"] == installed && current["project_id"] == id,
+        "Installed build belongs to another project"
+    );
+    let candidate = update_candidate(builds, current, loader, game)?;
+    ensure!(
+        validation::eligible(candidate, Some(loader), game)
+            && validation::artifact(candidate, Some(loader)).is_some(),
+        "No compatible update. Your current files were kept."
+    );
+    Ok(candidate.clone())
+}
+
 fn folder(kind: &str) -> Result<&'static str> {
     match kind {
         "mod" => Ok("mods"),
@@ -654,17 +718,14 @@ fn install(
         kind,
         text(record, "version").context("Invalid Minecraft version")?,
     )?;
-    let version = find_version(
-        app,
-        id,
-        if update {
-            None
-        } else {
-            text(request, "versionId")
-        },
-        Some(loader),
-        game,
-    )?;
+    let version = if update {
+        let installed = existing
+            .and_then(|e| text(e, "versionId"))
+            .context("Missing version ID")?;
+        find_update(app, id, installed, loader, game)?
+    } else {
+        find_version(app, id, text(request, "versionId"), Some(loader), game)?
+    };
     if let Some(existing) = existing
         && entry_path(server, existing)?.is_file()
     {
@@ -783,6 +844,41 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_update_keeps_the_release_channel_and_respects_newer_hotfixes() -> Result<()> {
+        let build = |channel: &str, day: u8, target: &str| {
+            json!({
+                "project_id":"test", "version_type":channel, "date_published":format!("2026-01-{day:02}T00:00:00Z"),
+                "loaders":[target],"game_versions":["26.4"],"files":[{"filename":"plugin.jar","primary":true}]
+            })
+        };
+        let latest = build("release", 5, "paper");
+        let choices = [
+            latest.clone(),
+            build("beta", 7, "paper"),
+            build("alpha", 9, "paper"),
+            build("release", 10, "velocity"),
+        ];
+        let hotfix = build("release", 6, "spigot");
+        assert_eq!(
+            update_candidate(&choices, &hotfix, "cardboard", Some("26.4"))?,
+            &hotfix
+        );
+        assert_eq!(
+            update_candidate(
+                &choices,
+                &build("release", 1, "paper"),
+                "paper",
+                Some("26.4")
+            )?,
+            &latest
+        );
+        assert_eq!(
+            update_candidate(&choices, &build("beta", 1, "paper"), "paper", Some("26.4"))?,
+            &choices[1]
+        );
+        Ok(())
+    }
     #[test]
     fn keeps_search_facets_in_separate_and_groups() {
         assert_eq!(

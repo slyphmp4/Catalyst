@@ -29,6 +29,59 @@ use super::{
 
 const INTERVAL: Duration = Duration::from_secs(30);
 
+/// Shared with the overview. Build an immutable trace only on a fresh
+/// measurement so hovering and console updates only clone the Arc.
+#[derive(Default)]
+pub(super) struct LiveHistory([data::Series; 3]);
+
+impl LiveHistory {
+    pub fn push(&mut self, stats: &Value) {
+        let now = Utc::now();
+        let values = [
+            stats["playerCount"]
+                .as_f64()
+                .filter(|_| stats["playersKnown"] != false),
+            stats["processMemoryMB"]
+                .as_f64()
+                .or_else(|| stats["memoryUsedMB"].as_f64()),
+            stats["tps"].as_f64(),
+        ];
+        for (series, value) in self.0.iter_mut().zip(values) {
+            if let Some(value) = value.filter(|n| n.is_finite()) {
+                let mut next = Vec::with_capacity((series.len() + 1).min(60));
+                next.extend_from_slice(&series[series.len().saturating_sub(59)..]);
+                next.push(data::Sample { at: now, value });
+                *series = next.into();
+            } else {
+                *series = Arc::default();
+            }
+        }
+    }
+
+    pub fn chart(&self, index: usize, color: Hsla) -> Option<AnyElement> {
+        let samples = self.0.get(index)?;
+        (samples.len() >= 2).then(|| charts::sparkline(samples, color).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn overview_limits_history_and_breaks_lines_for_missing_samples() {
+        let mut h = LiveHistory::default();
+        for n in 0..80 {
+            h.push(&json!({"playerCount":n, "processMemoryMB":1240,"memoryUsedMB":80,"tps":20.0}));
+        }
+        assert_eq!(h.0[0].len(), 60);
+        assert_eq!(h.0[0][0].value, 20.0);
+        assert_eq!(h.0[1][0].value, 1240.0);
+        h.push(&json!({"playersKnown":false,"playerCount":0, "memoryUsedMB":90}));
+        assert!(h.0[0].is_empty() && h.0[2].is_empty());
+        assert_eq!(h.0[1].last().unwrap().value, 90.0);
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Pane {
     #[default]
@@ -276,6 +329,7 @@ impl Analytics {
                     Err(error) if error == "no-data" => ReadStatus::Missing,
                     Err(error) => ReadStatus::Failed(error),
                 };
+                true
             },
         );
     }

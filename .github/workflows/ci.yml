@@ -52,8 +52,18 @@ jobs:
           if-no-files-found: warn
       - name: Verify managed Temurin 17 and 25 and initialize Vanilla 26.4
         run: cargo test --locked --lib temurin_extraction -- --ignored --nocapture
+      - name: Fetch public Cardboard releases once for the live tests
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api --paginate 'repos/slyphmp4/Cardboard/releases?per_page=100' |
+            jq -se 'add | map({tag_name, prerelease, draft, assets}) | select(length > 0)' > "$RUNNER_TEMP/cardboard.json"
       - name: Exercise loopback Velocity and Cardboard provisioning
         if: runner.os == 'Linux'
+        env:
+          CATALYST_TEST_RELEASES: ${{ runner.temp }}/cardboard.json
         run: cargo test --locked --test platforms -- --ignored --skip loopback_cardboard --nocapture
       - run: cargo clippy --locked --all-targets -- -D warnings
 

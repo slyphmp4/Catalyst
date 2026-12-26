@@ -21,7 +21,6 @@ use gpui_kit::{
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -32,7 +31,7 @@ pub(super) struct Overview {
     record: Value,
     input: Entity<InputState>,
     _input: Subscription,
-    logs: Vec<Value>,
+    logs: Vec<console::Line>,
     stats: Value,
     props: Value,
     tunnel: Value,
@@ -45,7 +44,7 @@ pub(super) struct Overview {
     scroll: ScrollHandle,
     working: bool,
     message: Option<(bool, String)>,
-    history: Rc<VecDeque<[Option<f64>; 3]>>,
+    history: super::analytics::LiveHistory,
     /// Shows the real address for a moment while addresses are hidden.
     reveal: bool,
     /// Commands sent from this console, newest last, for arrow-key recall like in Minecraft.
@@ -128,7 +127,7 @@ impl Overview {
         let rev = self.service.console_revision(&self.id);
         if !self.reading && rev != self.seen {
             self.reading = true;
-            run(
+            service::refresh(
                 self.service.clone(),
                 "getServerLogs",
                 json!([self.id, self.seen]),
@@ -144,13 +143,15 @@ impl Overview {
                         let following = this.logs.is_empty()
                             || this.scroll.offset().y <= -this.scroll.max_offset().y + px(24.);
                         this.seen = batch["revision"].as_u64().unwrap_or_default();
-                        this.logs.extend(logs);
+                        this.logs.extend(logs.iter().map(console::Line::new));
                         let retained = batch["retained"].as_u64().unwrap_or_default() as usize;
                         this.logs.drain(..this.logs.len().saturating_sub(retained));
                         if following {
                             this.scroll.scroll_to_bottom();
                         }
+                        return true;
                     }
+                    false
                 },
             );
         }
@@ -188,7 +189,7 @@ impl Overview {
             .is_none_or(|last| online && last.elapsed() > Duration::from_secs(3))
         {
             self.last_sample = Some(Instant::now());
-            run(
+            service::refresh(
                 self.service.clone(),
                 "getServerStats",
                 json!([self.id]),
@@ -196,30 +197,29 @@ impl Overview {
                 cx,
                 |this, result, _, _| {
                     if let Ok(v) = result {
-                        if text(&this.record, "status") == "Online" {
-                            let history = Rc::make_mut(&mut this.history);
-                            if history.len() == 60 {
-                                history.pop_front();
-                            }
-                            history.push_back(
-                                ["playerCount", "memoryUsedMB", "tps"]
-                                    .map(|key| v[key].as_f64().filter(|n| n.is_finite())),
-                            );
+                        let online = text(&this.record, "status") == "Online";
+                        let changed = online || this.stats != v;
+                        if online {
+                            this.history.push(&v);
                         }
                         this.stats = v;
+                        return changed;
                     }
+                    false
                 },
             );
-            run(
+            service::refresh(
                 self.service.clone(),
                 "getNgrokStatus",
                 json!([self.id]),
                 w,
                 cx,
-                |this, result, _, _| {
-                    if let Ok(v) = result {
+                |this, result, _, _| match result {
+                    Ok(v) if this.tunnel != v => {
                         this.tunnel = v;
+                        true
                     }
+                    _ => false,
                 },
             );
         }
@@ -233,6 +233,17 @@ impl Overview {
         cx: &mut Context<Self>,
     ) {
         if self.working {
+            return;
+        }
+        if (action.starts_with("startServer") || action == "restartServer")
+            && service::installing(cx)
+        {
+            // A server that starts now could load half of the change.
+            self.message = Some((
+                true,
+                "Wait for the plugin or mod change to finish, then try again.".into(),
+            ));
+            cx.notify();
             return;
         }
         self.working = true;

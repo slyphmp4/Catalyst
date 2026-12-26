@@ -319,18 +319,13 @@ pub fn properties(app: &App, id: &str, root: &Path, edits: Option<&Value>) -> Re
     }
     Ok(Value::Array(lines))
 }
-pub fn tunnel_port(app: &App, id: &str, default: u16) -> Result<u16> {
+pub fn check_tunnel(app: &App, id: &str, port: u16) -> Result<()> {
     if linked(app, id)? {
         bail!("Share the Velocity proxy, not a linked server")
     }
-    let port = if app.server(id)?["framework"] == "Velocity" {
-        connection(&app.server_path(id)?)?.0
-    } else {
-        default
-    };
     ensure!(
         !network::reserved(app, port)?,
         "This port belongs to a linked backend"
     );
-    Ok(port)
+    Ok(())
 }

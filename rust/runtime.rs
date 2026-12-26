@@ -5,7 +5,7 @@ pub(crate) mod fabric;
 pub(crate) mod java;
 mod parse;
 
-use crate::{App, extras, store, util};
+use crate::{App, extras, ngrok, store, util};
 use anyhow::{Context, Result, bail, ensure};
 use parse::BackupSave;
 use serde::Serialize;
@@ -15,20 +15,32 @@ use std::{
     io::{BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const WORLD_SAVE: &str = "save-all flush";
+/// The periodic save leaves out "flush", which stalls the server until every chunk is written.
+const PERIODIC_SAVE: &str = "save-all";
 const STOP_COMMANDS: &str = "save-all flush\nstop";
 const WORLD_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// A stopping server counts as hung after this long without any console output. Large worlds
+/// need minutes to save, and terminating Java earlier loses or corrupts chunks.
+const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
+/// A server that keeps logging errors must not block Catalyst from closing forever.
+const STOP_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 * 60 });
 const STATS_INTERVAL: Duration = Duration::from_secs(10);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(5);
-const BACKUP_SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+const BACKUP_SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG_LINES: usize = 500;
+const MAX_QUEUED_COMMANDS: usize = 16;
+const MAX_COMMAND_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Runtime {
@@ -53,9 +65,10 @@ impl Runtime {
         self.registry.lock().unwrap().processes.len()
     }
 
-    pub(crate) fn accepts_tunnel(&self, id: &str) -> bool {
-        self.get(id)
-            .is_some_and(|instance| instance.state.lock().unwrap().phase == Phase::Running)
+    pub(crate) fn running_port(&self, id: &str) -> Option<u16> {
+        let instance = self.get(id)?;
+        let state = instance.state.lock().unwrap();
+        (state.phase == Phase::Running).then_some(state.port)
     }
 
     pub(crate) fn begin_delete(&self, id: &str) -> Result<DeleteGuard<'_>> {
@@ -114,7 +127,10 @@ enum Phase {
     Preparing,
     Running,
     Draining,
-    Stopping(Instant),
+    Stopping {
+        since: Instant,
+        last_output: Instant,
+    },
     Finishing,
     Finished,
 }
@@ -122,7 +138,8 @@ enum Phase {
 #[derive(Default)]
 struct State {
     phase: Phase,
-    input: Option<ChildStdin>,
+    input: Option<ConsoleInput>,
+    port: u16,
     stats: Option<Stats>,
     ready: bool,
     restart_requested: bool,
@@ -142,14 +159,65 @@ struct State {
     readers: u8,
 }
 
+impl Phase {
+    fn stopping_now() -> Self {
+        let now = Instant::now();
+        Self::Stopping {
+            since: now,
+            last_output: now,
+        }
+    }
+
+    fn stop_timed_out(self, now: Instant) -> bool {
+        matches!(self, Self::Stopping { since, last_output }
+            if now.duration_since(last_output) >= STOP_TIMEOUT
+                || now.duration_since(since) >= STOP_LIMIT)
+    }
+}
+
 impl State {
-    fn send(&mut self, commands: &str) -> Result<()> {
-        let writer = self
+    fn send(&self, commands: &str) -> Result<()> {
+        let input = self
             .input
-            .as_mut()
+            .as_ref()
             .context("Server console is not available")?;
-        write_command(writer, commands)?;
-        Ok(())
+        ensure!(
+            commands.len() <= MAX_COMMAND_BYTES,
+            "The server command is too long."
+        );
+        match input.commands.try_send(commands.to_owned()) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => bail!("The server console queue is full."),
+            Err(mpsc::TrySendError::Disconnected(_)) => bail!("The server console is closed."),
+        }
+    }
+}
+
+struct ConsoleInput {
+    commands: mpsc::SyncSender<String>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl ConsoleInput {
+    fn new(mut stdin: ChildStdin, proxy: bool) -> Self {
+        let (commands, pending) = mpsc::sync_channel::<String>(MAX_QUEUED_COMMANDS);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop_requested = Arc::clone(&stopping);
+        thread::spawn(move || {
+            for command in pending {
+                if write_command(&mut stdin, &command).is_err() {
+                    return;
+                }
+            }
+            if stop_requested.load(Ordering::Acquire) {
+                let _ = write_command(&mut stdin, if proxy { "shutdown" } else { STOP_COMMANDS });
+            }
+        });
+        Self { commands, stopping }
+    }
+
+    fn stop(self) {
+        self.stopping.store(true, Ordering::Release);
     }
 }
 
@@ -161,6 +229,8 @@ struct Stats {
     tps_estimated: bool,
     #[serde(rename = "memoryUsedMB")]
     memory_used_mb: Option<u64>,
+    #[serde(rename = "processMemoryMB")]
+    process_memory_mb: Option<u64>,
     #[serde(rename = "memoryMaxMB")]
     memory_max_mb: u64,
     online_players: Vec<String>,
@@ -284,7 +354,7 @@ impl App {
             .map_or(0, |log| log.revision)
     }
 }
-fn log(app: &App, id: &str, text: &str, kind: &str) {
+pub(crate) fn log(app: &App, id: &str, text: &str, kind: &str) {
     let mut logs = app.runtime.logs.lock().unwrap();
     let console = if let Some(log) = logs.get_mut(id) {
         log
@@ -292,6 +362,11 @@ fn log(app: &App, id: &str, text: &str, kind: &str) {
         logs.entry(id.to_owned()).or_default()
     };
     console.push(text, kind);
+}
+
+/// Drops the console output of a deleted server.
+pub(crate) fn forget_logs(app: &App, id: &str) {
+    app.runtime.logs.lock().unwrap().remove(id);
 }
 
 fn status(
@@ -427,19 +502,6 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         .as_f64()
         .context("Invalid server memory allocation")?
         .max(256.0) as u64;
-    let port = if proxy {
-        crate::velocity::connection(folder)?.0
-    } else {
-        property(app, id, "server-port")
-            .and_then(|port| u16::try_from(port).ok())
-            .unwrap_or(25565)
-    };
-    // Minecraft only reports a taken port after a long startup; catch it up front.
-    // The desktop recognises this sentence and offers to move the server.
-    ensure!(
-        std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(),
-        "Port {port} is already in use by another server or program."
-    );
     let max_players = if proxy {
         crate::velocity::connection(folder)?.1
     } else {
@@ -476,10 +538,25 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         }
         java::install(app, version, |_, _, _, _| {}).context("Java setup failed")?
     };
+    let analytics_enabled = plugins && record["analyticsEnabled"].as_bool() == Some(true);
+    let analytics_java = analytics_enabled.then(|| java::probe(&executable));
     let mut state = instance.state.lock().unwrap();
     ensure!(
         state.phase == Phase::Preparing,
         "Server start was cancelled"
+    );
+    let port = if proxy {
+        crate::velocity::connection(folder)?.0
+    } else {
+        property(app, id, "server-port")
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or(25565)
+    };
+    // Minecraft only reports a taken port after a long startup; catch it up front.
+    // The desktop recognises this sentence and offers to move the server.
+    ensure!(
+        std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(),
+        "Port {port} is already in use by another server or program."
     );
     let java_source = if custom_java.is_some() {
         "custom Java path"
@@ -492,16 +569,8 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         &format!("Using {java_source}: {}", executable.display()),
         "system",
     );
-    if plugins && record["analyticsEnabled"].as_bool() == Some(true) {
-        match extras::install_analytics(folder) {
-            Ok(()) => log(app, id, "CatalystAnalytics plugin verified.", "system"),
-            Err(error) => log(
-                app,
-                id,
-                &format!("Could not install CatalystAnalytics: {error:#}"),
-                "stderr",
-            ),
-        }
+    if let Some(version) = analytics_java {
+        prepare_analytics(app, id, folder, version);
     }
     let mut command = util::command(&executable);
     command
@@ -526,7 +595,11 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         return Err(error);
     }
     log(app, id, "Starting server...", "system");
-    state.input = child.stdin.take();
+    state.input = child
+        .stdin
+        .take()
+        .map(|input| ConsoleInput::new(input, proxy));
+    state.port = port;
     state.proxy = proxy;
     state.tick_query = !proxy
         && record["version"]
@@ -539,6 +612,7 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
         tps: None,
         tps_estimated: false,
         memory_used_mb: None,
+        process_memory_mb: None,
         memory_max_mb: ram,
         online_players: Vec::new(),
         player_count: 0,
@@ -569,6 +643,34 @@ fn launch(app: &Arc<App>, id: &str, instance: &Arc<Instance>) -> Result<()> {
     Ok(())
 }
 
+fn prepare_analytics(app: &App, id: &str, folder: &Path, version: Option<u32>) {
+    match version {
+        Some(17..) => match extras::install_analytics(folder) {
+            Ok(()) => log(app, id, "CatalystAnalytics plugin verified.", "system"),
+            Err(error) => log(
+                app,
+                id,
+                &format!("Could not install CatalystAnalytics: {error:#}"),
+                "stderr",
+            ),
+        },
+        Some(version) => log(
+            app,
+            id,
+            &format!(
+                "Skipped installing CatalystAnalytics because it requires Java 17 or later. This server uses Java {version}."
+            ),
+            "system",
+        ),
+        None => log(
+            app,
+            id,
+            "Skipped installing CatalystAnalytics because Catalyst could not verify Java 17 or later.",
+            "system",
+        ),
+    }
+}
+
 fn read_output(
     app: &Arc<App>,
     id: &Arc<str>,
@@ -584,9 +686,12 @@ fn read_output(
             let mut state = instance.state.lock().unwrap();
             if !matches!(
                 state.phase,
-                Phase::Running | Phase::Draining | Phase::Stopping(_)
+                Phase::Running | Phase::Draining | Phase::Stopping { .. }
             ) {
                 return;
+            }
+            if let Phase::Stopping { last_output, .. } = &mut state.phase {
+                *last_output = Instant::now();
             }
             if kind == "stderr" || stdout(&app, &id, &instance, &mut state, raw) {
                 log(&app, &id, raw, kind);
@@ -795,7 +900,7 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, na
         let now = Instant::now();
         let mut state = instance.state.lock().unwrap();
         match state.phase {
-            Phase::Stopping(deadline) if now >= deadline => {
+            phase if phase.stop_timed_out(now) => {
                 log(
                     app,
                     id,
@@ -808,24 +913,23 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, na
             Phase::Running => {
                 if now >= next_memory {
                     next_memory = now + MEMORY_INTERVAL;
-                    if let Some(system) = &mut system
-                        && state
-                            .last_memory_report
-                            .is_none_or(|last| now.duration_since(last) >= MEMORY_INTERVAL)
-                    {
+                    if let Some(system) = &mut system {
                         system.refresh_processes_specifics(
                             ProcessesToUpdate::Some(&[pid]),
                             true,
                             ProcessRefreshKind::nothing().with_memory(),
                         );
-                        if let Some(process) = system.process(pid)
-                            && process.memory() > 0
-                        {
-                            state
-                                .stats
-                                .as_mut()
-                                .expect("running processes have stats")
-                                .memory_used_mb = Some((process.memory() + 524_288) / 1_048_576);
+                        let process = system
+                            .process(pid)
+                            .map(|p| (p.memory() + 524_288) / 1_048_576)
+                            .filter(|mb| *mb > 0);
+                        let heap_missing = state
+                            .last_memory_report
+                            .is_none_or(|last| now.duration_since(last) >= MEMORY_INTERVAL);
+                        let stats = state.stats.as_mut().expect("running processes have stats");
+                        stats.process_memory_mb = process;
+                        if heap_missing {
+                            stats.memory_used_mb = process;
                         }
                     }
                 }
@@ -835,7 +939,7 @@ fn supervise(app: &Arc<App>, id: &str, instance: &Instance, mut child: Child, na
                     && state.backup == BackupSave::Idle
                 {
                     next_save = now + WORLD_SAVE_INTERVAL;
-                    let _ = state.send(WORLD_SAVE);
+                    let _ = state.send(PERIODIC_SAVE);
                 }
                 if !state.ready && !warned && startup.elapsed() >= Duration::from_secs(120) {
                     warned = true;
@@ -999,20 +1103,15 @@ fn stop_instance(app: &App, id: &str, instance: &Instance) -> Result<()> {
         }
         Phase::Running => {
             let result = status(app, id, "Stopping", None, false);
-            state.phase = Phase::Stopping(Instant::now() + STOP_TIMEOUT);
-            let cmd = if state.proxy {
-                "shutdown"
-            } else {
-                STOP_COMMANDS
-            };
-            if state.send(cmd).is_err() {
-                state.input = None;
+            state.phase = Phase::stopping_now();
+            if let Some(input) = state.input.take() {
+                input.stop();
             }
             instance.changed.notify_all();
             result
         }
         Phase::Draining => {
-            state.phase = Phase::Stopping(Instant::now() + STOP_TIMEOUT);
+            state.phase = Phase::stopping_now();
             instance.changed.notify_all();
             Ok(())
         }
@@ -1044,45 +1143,13 @@ fn restart(app: &Arc<App>, id: &str, issued_command: Option<&str>) -> Result<()>
 }
 
 fn open_tunnel(app: &Arc<App>, id: &str) {
-    let enabled = app
-        .call("isNgrokEnabled", &json!([]))
-        .ok()
-        .and_then(|enabled| enabled.as_bool())
-        == Some(true);
-    let configured = || {
-        app.call("isNgrokAuthtokenConfigured", &json!([]))
-            .ok()
-            .and_then(|configured| configured.as_bool())
-            == Some(true)
-    };
-    if enabled
-        && configured()
-        && app.runtime.accepts_tunnel(id)
-        && matches!(crate::velocity::linked(app, id), Ok(false))
-    {
-        let port = property(app, id, "server-port")
-            .and_then(|port| u16::try_from(port).ok())
-            .unwrap_or(25565);
-        let result = app
-            .call("startNgrok", &json!([id, port]))
-            .and_then(|result| {
-                ensure!(
-                    result["success"] == true,
-                    "{}",
-                    result["error"]
-                        .as_str()
-                        .unwrap_or("Could not start the public tunnel")
-                );
-                Ok(())
-            });
-        if let Err(error) = result {
-            log(
-                app,
-                id,
-                &format!("Could not reopen the public tunnel: {error:#}"),
-                "stderr",
-            );
-        }
+    if let Err(error) = ngrok::start_automatic(app, id) {
+        log(
+            app,
+            id,
+            &format!("Could not reopen the public tunnel: {error:#}"),
+            "stderr",
+        );
     }
 }
 
@@ -1225,6 +1292,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stopping_server_is_only_terminated_once_it_goes_silent() {
+        let start = Instant::now();
+        let stopping = |last_output| Phase::Stopping {
+            since: start,
+            last_output,
+        };
+        assert!(!stopping(start).stop_timed_out(start + STOP_TIMEOUT / 2));
+        assert!(stopping(start).stop_timed_out(start + STOP_TIMEOUT));
+        // Output while saving postpones the deadline, up to the overall limit.
+        let saving = stopping(start + STOP_TIMEOUT);
+        assert!(!saving.stop_timed_out(start + STOP_TIMEOUT + STOP_TIMEOUT / 2));
+        assert!(stopping(start + STOP_LIMIT).stop_timed_out(start + STOP_LIMIT));
+        assert!(!Phase::Draining.stop_timed_out(start + STOP_LIMIT * 2));
+    }
+
+    #[test]
     fn start_and_delete_reservations_cannot_overlap() {
         let runtime = Runtime::default();
         let deletion = runtime.begin_delete("test").unwrap();
@@ -1233,5 +1316,134 @@ mod tests {
         runtime.reserve("test").unwrap();
         assert!(runtime.begin_delete("test").is_err());
         assert!(runtime.reserve("test").is_err());
+    }
+
+    #[test]
+    fn export_and_start_cannot_overlap_and_the_running_port_is_retained() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let output = temp.path().join("export.zip");
+        let instance = app.runtime.reserve("test")?;
+        assert!(
+            app.call("exportServer", &json!(["test", output]))
+                .unwrap_err()
+                .to_string()
+                .contains("Stop the server")
+        );
+        let folder = temp.path().join("server");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("server.properties"), "server-port=25567")?;
+        app.insert_server(json!({"id": "test", "name": "Test", "serverPath": folder, "framework": "Vanilla", "version": "1.21"}))?;
+        let mut state = instance.state.lock().unwrap();
+        state.phase = Phase::Running;
+        state.port = 25566;
+        drop(state);
+        assert_eq!(property(&app, "test", "server-port"), Some(25567));
+        assert_eq!(app.runtime.running_port("test"), Some(25566));
+        remove_instance(&app, "test", &instance, &mut instance.state.lock().unwrap());
+        assert_eq!(app.runtime.running_port("test"), None);
+
+        let _exporting = app.backups.begin_export("test")?;
+        let result = app.call("startServer", &json!(["test"]))?;
+        assert_eq!(result["error"], "The server is being exported");
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_java_skips_bundled_analytics_installation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        prepare_analytics(&app, "test", temp.path(), Some(16));
+        let logs = app.call("getServerLogs", &json!(["test"]))?;
+        let message = logs[0]["text"].as_str().unwrap();
+        assert!(message.contains("requires Java 17"));
+        assert!(message.contains("uses Java 16"));
+        let plugin = temp.path().join("plugins/CatalystAnalytics.jar");
+        assert!(!plugin.exists());
+        prepare_analytics(&app, "test", temp.path(), Some(17));
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(plugin)?)?;
+        let mut header = [0; 8];
+        archive
+            .by_name("dev/catalyst/analytics/CatalystAnalyticsPlugin.class")?
+            .read_exact(&mut header)?;
+        assert_eq!(u16::from_be_bytes([header[6], header[7]]), 61);
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_console_fixture() {
+        if std::env::var_os("CATALYST_TEST_BLOCKED_INPUT").is_some() {
+            thread::sleep(STOP_TIMEOUT + Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn shutdown_reaps_a_child_that_never_reads_console_input() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let folder = temp.path().join("server");
+        std::fs::create_dir(&folder)?;
+        app.insert_server(json!({"id": "test", "name": "Test", "serverPath": folder, "framework": "Vanilla", "version": "1.21"}))?;
+        let instance = app.runtime.reserve("test")?;
+        let mut child = util::command(std::env::current_exe()?)
+            .args(["--exact", "runtime::tests::blocked_console_fixture"])
+            .env("CATALYST_TEST_BLOCKED_INPUT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut state = instance.state.lock().unwrap();
+        state.input = child
+            .stdin
+            .take()
+            .map(|input| ConsoleInput::new(input, false));
+        state.phase = Phase::Running;
+        state.stats = Some(Stats {
+            server_id: "test".into(),
+            tps_estimated: false,
+            players_known: false,
+            tps: None,
+            memory_used_mb: None,
+            process_memory_mb: None,
+            memory_max_mb: 1024,
+            online_players: Vec::new(),
+            player_count: 0,
+            max_players: 20,
+        });
+        let command = "x".repeat(MAX_COMMAND_BYTES);
+        state.send(&command)?;
+        let mut full = false;
+        for _ in 0..=MAX_QUEUED_COMMANDS {
+            if let Err(error) = state.send(&command) {
+                assert!(error.to_string().contains("queue is full"));
+                full = true;
+                break;
+            }
+        }
+        assert!(full);
+        drop(state);
+
+        let (done, finished) = mpsc::channel();
+        let worker = Arc::clone(&app);
+        let supervised = Arc::clone(&instance);
+        let supervisor =
+            thread::spawn(move || supervise(&worker, "test", &supervised, child, false));
+        let worker = Arc::clone(&app);
+        let shutdown = thread::spawn(move || {
+            worker.shutdown();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(STOP_TIMEOUT + Duration::from_secs(5))?;
+        shutdown.join().unwrap();
+        supervisor.join().unwrap();
+        assert!(!app.runtime.is_running("test"));
+        let logs = app.call("getServerLogs", &json!(["test"]))?;
+        assert!(logs.as_array().unwrap().iter().any(|line| {
+            line["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("terminating it"))
+        }));
+        Ok(())
     }
 }
