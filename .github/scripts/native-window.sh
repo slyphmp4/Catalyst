@@ -57,20 +57,36 @@ xdotool type --delay 100 "open survival"
 sleep 1
 xdotool key Return
 capture_window cardboard
+click_at 310 100
+capture_window mods
+click_at 448 100
+capture_window plugins
 click_at 998 100
+capture_window settings
+xdotool mousemove --window "$window" 501 536 click --repeat 6 --delay 100 5
 capture_window components
 open_command "open gateway"
 capture_window velocity
-click_at 505 100
-capture_window network
 click_at 825 100
 capture_window properties
+click_at 950 548
+xdotool key --clearmodifiers ctrl+a
+xdotool type --delay 50 "Gateway test"
+capture_window edited
+click_at 996 260
+capture_window saved
+click_at 505 100
+capture_window network
+click_at 1022 340
+capture_window linked
+click_at 1022 340
+capture_window detached
 open_command "create new"
 capture_window create
 xdotool key Escape
 kill -0 "$pid"
 # Require a visible response, including navigation after the search closes.
-for state in palette cardboard components velocity network properties create; do
+for state in palette cardboard mods plugins settings components velocity network properties create; do
   changed=$(compare -metric AE "$output/home.png" "$output/$state.png" null: 2>&1 || true)
   echo "$state changed $changed pixels"
   awk -v n="$changed" 'BEGIN {exit !(n+0>2000)}'

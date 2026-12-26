@@ -35,7 +35,7 @@ const SOFTWARE: [&str; 6] = [
 ];
 
 pub(super) enum Operation {
-    Create,
+    Create(Option<String>),
     Import(String),
     Rename(String, String),
     Delete(String, String),
@@ -44,7 +44,7 @@ pub(super) enum Operation {
 impl Operation {
     fn title(&self) -> &'static str {
         match self {
-            Self::Create => "Create Server",
+            Self::Create(_) => "Create Server",
             Self::Import(_) => "Import Server",
             Self::Rename(..) => "Rename Server",
             Self::Delete(..) => "Delete Server?",
@@ -100,7 +100,7 @@ enum Load<T> {
     Failed(String),
 }
 
-type Done = Box<dyn FnOnce(String, &mut gpui_kit::App)>;
+type Done = Box<dyn FnOnce(&mut gpui_kit::App)>;
 
 pub(super) struct Editor {
     app: Arc<App>,
@@ -141,13 +141,13 @@ impl Editor {
         operation: Operation,
         window: &mut Window,
         cx: &mut gpui_kit::App,
-        done: impl FnOnce(String, &mut gpui_kit::App) + 'static,
+        done: impl FnOnce(&mut gpui_kit::App) + 'static,
     ) {
         let title = operation.title();
-        let creating = matches!(operation, Operation::Create);
+        let creating = matches!(operation, Operation::Create(_));
         let view = cx.new(|cx| {
             let initial = match &operation {
-                Operation::Create => Some(""),
+                Operation::Create(_) => Some(""),
                 Operation::Import(path) => Some(
                     Path::new(path)
                         .file_stem()
@@ -193,7 +193,10 @@ impl Editor {
                     snapshots: false,
                     loader: "stable".into(),
                     loaders: vec![],
-                    proxy: None,
+                    proxy: match &operation {
+                        Operation::Create(proxy) => proxy.clone(),
+                        _ => None,
+                    },
                     proxies: vec![],
                     limit: Load::Loading,
                     analytics: true,
@@ -300,7 +303,12 @@ impl Editor {
                 let game = create.version.read(cx).value().trim().to_owned();
                 let request = create.catalog_request;
                 let fabric = create.software == "Fabric";
-                if fabric || matches!(create.software, "Paper" | "Purpur") {
+                let compatible = catalyst::can_link_backend(create.software, &game);
+                if !compatible {
+                    create.proxy = None;
+                    create.proxies.clear();
+                }
+                if fabric || compatible {
                     let action = if fabric {
                         "listFabricLoaders"
                     } else {
@@ -330,6 +338,19 @@ impl Editor {
                                                 && matches!(text(s, "status"), "Idle" | "Offline")
                                         })
                                         .collect();
+                                    if let Some(proxy) = &c.proxy
+                                        && !c.proxies.iter().any(|r| r["id"] == *proxy)
+                                    {
+                                        c.proxy = None;
+                                        this.problem = Some("The proxy is unavailable. Stop it to link this server.".into());
+                                    }
+                                } else {
+                                    c.proxies.clear();
+                                    c.proxy = None;
+                                    this.problem = Some(
+                                        "Could not load available proxies. Try again in Network."
+                                            .into(),
+                                    );
                                 }
                             }
                         },
@@ -402,7 +423,9 @@ impl Editor {
         create.software = software;
         create.loader = "stable".into();
         create.loaders.clear();
-        create.proxy = None;
+        if !matches!(software, "Paper" | "Purpur") {
+            create.proxy = None;
+        }
         create.proxies.clear();
         create.snapshots = false;
         create.eula = false;
@@ -555,7 +578,7 @@ impl Editor {
         let name = self.name(cx).map_err(|_| Field::Name)?;
         let name = name.trim();
         Ok(match &self.operation {
-            Operation::Create => {
+            Operation::Create(_) => {
                 let create = self
                     .create
                     .as_ref()
@@ -566,7 +589,10 @@ impl Editor {
                     "createServer",
                     json!([{
                         "name": name, "framework": create.software, "version": version.trim(),
-                        "ramMB": ram,"fabricLoaderSelection":create.loader,"proxyId":create.proxy, "enableAnalytics": create.analytics && matches!(create.software, "Paper" | "Purpur"|"Cardboard")
+                        "ramMB": ram,
+                        "fabricLoaderSelection": create.loader,
+                        "proxyId": create.proxy,
+                        "enableAnalytics": create.analytics && matches!(create.software, "Paper" | "Purpur" | "Cardboard")
                     }]),
                     format!("Created {name}."),
                 )
@@ -583,6 +609,29 @@ impl Editor {
             ),
             Operation::Delete(..) => unreachable!("handled above"),
         })
+    }
+
+    fn finish(
+        &mut self,
+        message: String,
+        warning: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::notification::Notification;
+        window.close_dialog(cx);
+        window.push_notification(
+            if warning {
+                Notification::warning(message).autohide(false)
+            } else {
+                Notification::success(message)
+            }
+            .placement(Anchor::BottomRight),
+            cx,
+        );
+        if let Some(done) = self.done.take() {
+            done(cx);
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -640,6 +689,7 @@ impl Editor {
                 }
                 match result {
                     Ok(data) => {
+                        let warning = data["server"]["linkWarning"].is_string();
                         let message = if action == "createServer" {
                             if let Some(warning) = data["server"]["linkWarning"].as_str() {
                                 format!("Created server. {warning}")
@@ -669,24 +719,19 @@ impl Editor {
                                 cx,
                                 move |this, result, window, cx| {
                                     this.busy = false;
+                                    let warning = warning || result.is_err();
                                     let message = match result {
                                         Err(reason) => format!(
                                             "{message} Could not save the EULA choice. {reason}"
                                         ),
                                         Ok(_) => message,
                                     };
-                                    window.close_dialog(cx);
-                                    if let Some(done) = this.done.take() {
-                                        done(message, cx);
-                                    }
+                                    this.finish(message, warning, window, cx);
                                 },
                             );
                             return;
                         }
-                        window.close_dialog(cx);
-                        if let Some(done) = this.done.take() {
-                            done(message, cx);
-                        }
+                        this.finish(message, warning, window, cx);
                     }
                     Err(problem) => {
                         this.problem = Some(problem);

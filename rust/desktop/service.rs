@@ -101,6 +101,10 @@ fn execute(app: &Arc<Services>, action: &str, args: &Value) -> Result<Value, Str
     let result = app
         .call(action, args)
         .map_err(|error| format!("{error:#}"))?;
+    if action == "changeVelocityNetwork" && result["code"] == "BACKEND_TUNNEL_ACTIVE" {
+        // The network view presents the explicit stop-and-connect action.
+        return Ok(result);
+    }
     if result["success"] == false {
         let error = result["error"]
             .as_str()

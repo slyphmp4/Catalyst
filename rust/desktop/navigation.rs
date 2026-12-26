@@ -3,18 +3,7 @@ use super::{tray::TrayExt, *};
 impl Desktop {
     pub(super) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
-            let from = page_index(self.page);
-            let to = page_index(page);
-            let distance = if page == Page::Server || self.page == Page::Server {
-                110.
-            } else {
-                design::Metrics::TAB_TRAVEL
-            };
-            self.transition.to(if page == Page::Server || to > from {
-                distance
-            } else {
-                -distance
-            });
+            self.transition.enter();
         }
         self.page = page;
         let (route, title, id) = match page {
@@ -245,15 +234,6 @@ impl Desktop {
         if self.page == Page::Analytics {
             self.set_page(Page::Analytics, cx);
         }
-    }
-}
-
-fn page_index(page: Page) -> i8 {
-    match page {
-        Page::Dashboard => 0,
-        Page::Servers | Page::Server => 1,
-        Page::Analytics => 2,
-        Page::Settings => 3,
     }
 }
 

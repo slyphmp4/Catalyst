@@ -18,6 +18,7 @@ mod transaction;
 mod updates;
 pub mod util;
 mod velocity;
+pub use velocity::can_link_backend;
 
 pub struct App {
     root: PathBuf,

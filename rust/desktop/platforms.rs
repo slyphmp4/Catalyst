@@ -65,9 +65,82 @@ impl Desktop {
         let disabled = server.mutating(cx)
             || server.dirty(cx)
             || !matches!(text(record, "status"), "Offline" | "Idle");
-        let mut list=column().gap_3()
-            .child(typography(TypeRole::Headline).child("Velocity network"))
-            .child(typography(TypeRole::Body).text_color(p.muted).child("Stop the proxy and the selected server to change routing. The primary server receives new players first. Only the proxy should be shared online."));
+        let mut rows = self
+            .registry
+            .read(cx)
+            .records
+            .iter()
+            .filter(|s| {
+                s["framework"] != "Velocity"
+                    && s["proxyLink"]["proxyId"].as_str().is_none_or(|i| i == id)
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|r| {
+            (
+                r["proxyLink"].is_null(),
+                r["proxyLink"]["primary"] != true,
+                !catalyst::can_link_backend(text(r, "framework"), text(r, "version")),
+            )
+        });
+        let linked_count = rows
+            .iter()
+            .filter(|s| s["proxyLink"]["proxyId"] == *id)
+            .count();
+        let online = rows
+            .iter()
+            .take(linked_count)
+            .filter(|s| s["status"] == "Online" && record["status"] == "Online")
+            .count();
+        let proxy_id = id.clone();
+        let mut list = column()
+            .gap_3()
+            .child(
+                row()
+                    .justify_between()
+                    .gap_3()
+                    .child(typography(TypeRole::Headline).child("Velocity network"))
+                    .child(
+                        capsule("create-for-proxy")
+                            .primary()
+                            .label("Create server")
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.fleet.update(cx, |fleet, cx| {
+                                    fleet.create_for_proxy(proxy_id.clone(), w, cx)
+                                });
+                            })),
+                    ),
+            )
+            .child(
+                typography(TypeRole::Subhead)
+                    .text_color(p.muted)
+                    .child(if disabled {
+                        "Stop the proxy and save any edits before changing routes."
+                    } else {
+                        "Players join the primary server first. Only share the proxy address."
+                    }),
+            )
+            .child(
+                row()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(14.))
+                    .bg(p.inset)
+                    .child(
+                        typography(TypeRole::RowTitle)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(text(record, "name").to_owned()),
+                    )
+                    .child(
+                        typography(TypeRole::Footnote)
+                            .text_color(p.muted)
+                            .child(format!("{linked_count} linked · {online} online")),
+                    )
+                    .child(design::status_pill(text(record, "status"), cx)),
+            );
         if let Some(result) = &server.network_result {
             list = list.child(match result {
                 Ok(msg) => typography(TypeRole::Subhead)
@@ -78,17 +151,6 @@ impl Desktop {
                     .child(e.clone()),
             });
         }
-        let mut rows = self
-            .registry
-            .read(cx)
-            .records
-            .iter()
-            .filter(|s| {
-                matches!(text(s, "framework"), "Paper" | "Purpur")
-                    && s["proxyLink"]["proxyId"].as_str().is_none_or(|i| i == id)
-            })
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|r| (r["proxyLink"]["primary"] != true, r["proxyLink"].is_null()));
         if rows.is_empty() {
             list =
                 list.child(typography(TypeRole::Subhead).child(
@@ -98,6 +160,16 @@ impl Desktop {
         for (i, s) in rows.into_iter().enumerate() {
             let link = &s["proxyLink"];
             let linked = link["proxyId"] == *id;
+            let supported = catalyst::can_link_backend(text(s, "framework"), text(s, "version"));
+            let target = text(s, "id").to_owned();
+            let prompt = server.tunnel_prompt.as_ref() == Some(&target);
+            if i == linked_count {
+                list = list.child(
+                    typography(TypeRole::Label)
+                        .mt_2()
+                        .child("Available servers"),
+                );
+            }
             let offline = matches!(text(s, "status"), "Offline" | "Idle");
             let info = if linked {
                 format!(
@@ -110,6 +182,14 @@ impl Desktop {
                         "Fallback"
                     }
                 )
+            } else if !supported {
+                format!(
+                    "{} {} · Linking requires Paper or Purpur 1.19 or later",
+                    text(s, "framework"),
+                    text(s, "version")
+                )
+            } else if !offline {
+                "Stop this server to link it.".to_owned()
             } else {
                 format!("{} {}", text(s, "framework"), text(s, "version"))
             };
@@ -118,7 +198,7 @@ impl Desktop {
                 capsule((action, i))
                     .ghost()
                     .label(label)
-                    .disabled(disabled || !offline)
+                    .disabled(disabled || !offline || !supported)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.network_change(&target, action, w, cx)
                     }))
@@ -136,8 +216,14 @@ impl Desktop {
                             .flex_1()
                             .child(
                                 typography(TypeRole::RowTitle)
+                                    .id(("open-network-server", i))
+                                    .cursor_pointer()
+                                    .hover(|el| el.underline())
                                     .truncate()
-                                    .child(text(s, "name").to_owned()),
+                                    .child(text(s, "name").to_owned())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.open_server(&target, false, w, cx)
+                                    })),
                             )
                             .child(
                                 typography(TypeRole::Footnote)
@@ -151,6 +237,8 @@ impl Desktop {
                     })
                     .child(if linked {
                         button("detach", "Unlink")
+                    } else if prompt {
+                        button("confirm-attach", "Stop tunnel & connect")
                     } else {
                         button("attach", "Link")
                     }),
@@ -174,13 +262,18 @@ impl Desktop {
         if server.network_busy {
             return;
         }
+        let stop_tunnel =
+            action == "confirm-attach" && server.tunnel_prompt.as_deref() == Some(target);
+        let action = if stop_tunnel { "attach" } else { action };
+        let target = target.to_owned();
+        server.tunnel_prompt = None;
         server.network_busy = true;
         server.network_result = None;
         let id = server.id.clone();
         run(
             self.service.clone(),
             "changeVelocityNetwork",
-            json!([id,{"backendId":target,"type":action}]),
+            json!([id,{"backendId":target,"type":action,"stopTunnel":stop_tunnel}]),
             w,
             cx,
             move |this, result, _, cx| {
@@ -188,8 +281,22 @@ impl Desktop {
                     && server.id == id
                 {
                     server.network_busy = false;
-                    server.network_result = Some(result.map(|_| "Routing saved.".to_owned()));
-                    server.properties.update(cx, |v, cx| v.refresh(cx));
+                    server.network_result = Some(match result {
+                        Ok(data) if data["code"] == "BACKEND_TUNNEL_ACTIVE" => {
+                            server.tunnel_prompt = Some(target);
+                            Err(text(&data, "error").to_owned())
+                        }
+                        Ok(_) => {
+                            server.properties.update(cx, |v, cx| v.refresh(cx));
+                            Ok(match action {
+                                "attach" => "Server linked.",
+                                "detach" => "Server disconnected.",
+                                _ => "Primary server updated.",
+                            }
+                            .to_owned())
+                        }
+                        Err(e) => Err(e),
+                    });
                 }
             },
         );

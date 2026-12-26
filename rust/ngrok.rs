@@ -250,7 +250,7 @@ fn public_address(line: &str) -> Option<String> {
     Some(format!("{}:{}", url.host()?, url.port()?))
 }
 
-fn stop_child(mut child: Child) -> io::Result<()> {
+fn stop_child(child: &mut Child) -> io::Result<()> {
     if child.try_wait()?.is_none()
         && let Err(error) = child.kill()
         && child.try_wait()?.is_none()
@@ -263,15 +263,18 @@ fn stop_child(mut child: Child) -> io::Result<()> {
 
 fn stop(app: &App, server_id: &str, expected: Option<u64>) -> Result<()> {
     let mut state = app.ngrok.state.lock().unwrap();
-    if state
-        .tunnels
-        .get(server_id)
-        .is_some_and(|tunnel| expected.is_none_or(|id| id == tunnel.id))
-        && let Some(tunnel) = state.tunnels.remove(server_id)
+    if let Some(tunnel) = state.tunnels.get_mut(server_id)
+        && expected.is_none_or(|id| id == tunnel.id)
     {
-        stop_child(tunnel.child)?;
+        // Keep the reservation until the child has actually exited.
+        stop_child(&mut tunnel.child)?;
+        state.tunnels.remove(server_id);
     }
     Ok(())
+}
+
+pub(crate) fn stop_for_link(app: &App, server_id: &str) -> Result<()> {
+    stop(app, server_id, None)
 }
 
 fn observe_exit(app: &Arc<App>, server_id: String, id: u64) {
@@ -287,8 +290,8 @@ fn observe_exit(app: &Arc<App>, server_id: String, id: u64) {
                 break;
             };
             if !matches!(tunnel.child.try_wait(), Ok(None)) {
-                if let Some(tunnel) = state.tunnels.remove(&server_id) {
-                    let _ = stop_child(tunnel.child);
+                if let Some(mut tunnel) = state.tunnels.remove(&server_id) {
+                    let _ = stop_child(&mut tunnel.child);
                 }
                 break;
             }
@@ -507,14 +510,62 @@ pub fn call(app: &Arc<App>, action: &str, args: &Value) -> Result<Value> {
 pub fn shutdown(app: &Arc<App>) {
     let mut state = app.ngrok.state.lock().unwrap();
     state.shutting_down = true;
-    for (_, tunnel) in state.tunnels.drain() {
-        let _ = stop_child(tunnel.child);
+    for (_, mut tunnel) in state.tunnels.drain() {
+        let _ = stop_child(&mut tunnel.child);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn velocity_link_waits_for_explicit_confirmation_before_releasing_a_tunnel() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path())?;
+        let proxy = temp.path().join("servers/proxy");
+        let backend = temp.path().join("servers/backend");
+        for (root, id, framework, version) in [
+            (&proxy, "proxy", "Velocity", "3.5.1"),
+            (&backend, "backend", "Paper", "26.4"),
+        ] {
+            fs::create_dir_all(root)?;
+            app.insert_server(json!({"serverPath":root,"id":id,"name":id,"status":"Offline","framework":framework,"version":version,"ramMB":1024}))?;
+        }
+        let doc = "bind='127.0.0.1:25577'\nonline-mode=true\nplayer-info-forwarding-mode='modern'\nforwarding-secret-file='forwarding.secret'\n[servers]\ntry=[]\n[forced-hosts]\n";
+        fs::write(proxy.join("velocity.toml"), doc)?;
+        fs::write(proxy.join("forwarding.secret"), "a".repeat(64))?;
+        // Reserve a slot exactly like a starting tunnel, without contacting any provider.
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .arg("--list")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        app.ngrok.state.lock().unwrap().tunnels.insert(
+            "backend".into(),
+            Tunnel {
+                id: 1,
+                child,
+                port: 25565,
+                public_url: None,
+            },
+        );
+        let link = |confirm: bool| {
+            app.call(
+                "changeVelocityNetwork",
+                &json!(["proxy",{"type":"attach","backendId":"backend","stopTunnel":confirm}]),
+            )
+        };
+        let result = link(false)?;
+        assert_eq!(result["code"], "BACKEND_TUNNEL_ACTIVE");
+        assert!(reserved(&app, "backend", 0));
+        assert_eq!(fs::read_to_string(proxy.join("velocity.toml"))?, doc);
+        assert!(!backend.join("server.properties").exists());
+        assert_eq!(link(true)?["success"], true);
+        assert!(!reserved(&app, "backend", 0));
+        assert!(crate::velocity::linked(&app, "backend")?);
+        Ok(())
+    }
 
     #[test]
     fn token_displays_only_the_trailing_suffix_and_never_appears_in_errors() {

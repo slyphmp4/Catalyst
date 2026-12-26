@@ -6,6 +6,44 @@ use std::{
 
 pub(super) mod label;
 
+/// Match the fork's 160 ms, 5 px surface entrance. A refresh on the current
+/// route must leave the scroll offset, keyboard focus and layout undisturbed.
+#[derive(Default)]
+pub(super) struct Route(Option<Instant>);
+
+impl Route {
+    pub fn enter(&mut self) {
+        self.0 = Some(Instant::now());
+    }
+
+    pub fn style(&self, element: Div, window: &mut Window, cx: &App) -> Div {
+        let Some(started) = self.0 else {
+            return element;
+        };
+        let t = started.elapsed().as_secs_f32() / 0.160;
+        if t >= 1. || cx.reduce_motion() {
+            return element;
+        }
+        let progress = surface_ease(t);
+        window.request_animation_frame();
+        element
+            .relative()
+            .top(px(5. * (1. - progress)))
+            .opacity(progress)
+    }
+}
+
+// Solve the x component of cubic-bezier(0.22, 1, 0.36, 1) before sampling y.
+fn surface_ease(t: f32) -> f32 {
+    let mut u = t.clamp(0., 1.);
+    for _ in 0..5 {
+        let x = u * (0.66 + u * (-0.24 + u * 0.58));
+        let slope = 0.66 + u * (-0.48 + u * 1.74);
+        u = (u - (x - t) / slope).clamp(0., 1.);
+    }
+    1. - (1. - u).powi(3)
+}
+
 pub(super) struct Transition {
     started: Option<Instant>,
     distance: f32,
@@ -30,22 +68,16 @@ impl Transition {
         let Some(elapsed) = self.started.map(|t| t.elapsed()) else {
             return element;
         };
-        if elapsed >= Duration::from_millis(300) {
+        if cx.reduce_motion() || elapsed >= Duration::from_millis(300) {
             return element;
         }
         let millis = elapsed.as_secs_f32() * 1000.;
         let fade = ((millis - 40.) / 200.).clamp(0., 1.);
         let element = element.opacity(1. - (1. - fade).powi(3));
-        if !cx.reduce_motion() {
-            window.request_animation_frame();
-            return element
-                .relative()
-                .left(px(self.distance * (1. - critical(millis / 300.))));
-        }
-        if fade < 1. {
-            window.request_animation_frame();
-        }
+        window.request_animation_frame();
         element
+            .relative()
+            .left(px(self.distance * (1. - critical(millis / 300.))))
     }
 }
 
@@ -64,7 +96,7 @@ pub(super) fn count(value: usize) -> impl IntoElement {
         .font_features(tabular)
         .with_spring(
             "live-count",
-            SpringAnimation::new(SpringConfig::new(900., 60., 1.))
+            SpringAnimation::new(SpringConfig::new(100., 22., 1.))
                 .to(value as f32)
                 .with_epsilon(0.01),
             |view, number| view.child(format!("{number:.0}")),
@@ -92,7 +124,18 @@ pub(super) fn rise(id: impl Into<ElementId>, index: usize, element: Div) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::critical;
+    use super::{critical, surface_ease};
+
+    #[::core::prelude::v1::test]
+    fn native_route_matches_surface_enter_curve() {
+        assert_eq!(surface_ease(0.), 0.);
+        assert_eq!(surface_ease(1.), 1.);
+        // At Bezier parameter 0.5 the control points give x=.3425 and y=.875.
+        assert!((surface_ease(0.3425) - 0.875).abs() < 0.00001);
+        for i in 0..100 {
+            assert!(surface_ease(i as f32 / 100.) <= surface_ease((i + 1) as f32 / 100.));
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn route_spring_stays_within_the_travel_distance() {

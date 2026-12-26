@@ -102,7 +102,13 @@ impl Fleet {
 
     pub fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.picking_archive {
-            self.open_editor(Operation::Create, window, cx);
+            self.open_editor(Operation::Create(None), window, cx);
+        }
+    }
+
+    pub fn create_for_proxy(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picking_archive {
+            self.open_editor(Operation::Create(Some(id)), window, cx);
         }
     }
 
@@ -141,19 +147,13 @@ impl Fleet {
     fn open_editor(&mut self, operation: Operation, window: &mut Window, cx: &mut Context<Self>) {
         self.feedback = None;
         let fleet = cx.weak_entity();
-        Editor::open(
-            self.app.clone(),
-            operation,
-            window,
-            cx,
-            move |_message, cx| {
-                let _ = fleet.update(cx, |this, cx| {
-                    this.feedback = None;
-                    cx.emit(FleetEvent::Refresh);
-                    cx.notify();
-                });
-            },
-        );
+        Editor::open(self.app.clone(), operation, window, cx, move |cx| {
+            let _ = fleet.update(cx, |this, cx| {
+                this.feedback = None;
+                cx.emit(FleetEvent::Refresh);
+                cx.notify();
+            });
+        });
         cx.notify();
     }
 

@@ -244,6 +244,9 @@ fn create(app: &Arc<App>, input: &Value) -> Result<Value> {
             && let Some(proxy_id) = input["proxyId"].as_str()
         {
             match crate::velocity::change(app, proxy_id, &json!({"backendId":id,"type":"attach"})) {
+                Ok(result) if result["success"] == false => {
+                    server["linkWarning"] = result["error"].clone();
+                }
                 Ok(_) => {
                     if let Ok(saved) = app.server(&id) {
                         server = saved;

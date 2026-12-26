@@ -324,12 +324,17 @@ pub fn validate_start(app: &App, id: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn eligible(s: &Value) -> bool {
-    matches!(s["framework"].as_str(), Some("Paper" | "Purpur"))
-        && s["version"]
-            .as_str()
-            .and_then(crate::runtime::catalog::release_key)
+pub fn can_link_backend(framework: &str, version: &str) -> bool {
+    matches!(framework, "Paper" | "Purpur")
+        && crate::runtime::catalog::release_key(version)
             .is_some_and(|[major, minor, _]| major >= 26 || major == 1 && minor >= 19)
+}
+
+fn eligible(s: &Value) -> bool {
+    can_link_backend(
+        s["framework"].as_str().unwrap_or_default(),
+        s["version"].as_str().unwrap_or_default(),
+    )
 }
 pub fn change(app: &App, id: &str, request: &Value) -> Result<Value> {
     let _lock = app.network.lock().unwrap();
@@ -365,10 +370,12 @@ pub fn change(app: &App, id: &str, request: &Value) -> Result<Value> {
     let mut restore = None;
     if action == "attach" {
         ensure!(!linked(app, target)?, "Already linked to a proxy");
-        ensure!(
-            !crate::ngrok::reserved(app, target, 0),
-            "Stop the active backend tunnel first"
-        );
+        if crate::ngrok::reserved(app, target, 0) && request["stopTunnel"] != true {
+            return Ok(json!({
+                "success":false, "code":"BACKEND_TUNNEL_ACTIVE",
+                "error":"This server has an active ngrok tunnel. Stopping it will disconnect the public address."
+            }));
+        }
         ensure!(
             yaml(&text(&root, "spigot.yml")?)?["settings"]["bungeecord"] != true,
             "Disable BungeeCord first"
@@ -462,6 +469,15 @@ pub fn change(app: &App, id: &str, request: &Value) -> Result<Value> {
         "Network registry too large"
     );
     batch.put(util::safe_path(&app.root, FILE)?, registry)?;
+    if action == "attach" {
+        if request["stopTunnel"] == true {
+            crate::ngrok::stop_for_link(app, target)?;
+        }
+        ensure!(
+            !crate::ngrok::reserved(app, target, 0),
+            "The backend tunnel is still active"
+        );
+    }
     batch.commit(|| Ok(()))?;
     Ok(json!({"success":true}))
 }

@@ -101,6 +101,45 @@ fn fixture(app: &App, id: &str, framework: &str) -> Result<std::path::PathBuf> {
     Ok(root)
 }
 #[test]
+fn velocity_properties_reject_invalid_values_and_keep_unsupported_options() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = App::new(dir.path())?;
+    let root = fixture(&app, "proxy", "Velocity")?;
+    let file = root.join("velocity.toml");
+    let source = "bind='127.0.0.1:25577'\nping-passthrough='DISABLED'\n[advanced]\nread-timeout=5000\ncustom-setting='private'\n[packet-limiter]\ninterval=1\n";
+    fs::write(&file, source)?;
+    let props = app.call("getServerProperties", &json!(["proxy"]))?;
+    assert!(!props.to_string().contains("private"));
+    for (key, value) in [
+        ("advanced.read-timeout", "-1"),
+        ("ping-passthrough", "anything"),
+        ("packet-limiter.interval", "0"),
+        ("advanced.custom-setting", "edited"),
+    ] {
+        let edits = json!([props[0],{"key":key,"value":value}]);
+        assert!(
+            app.call("saveServerProperties", &json!(["proxy", edits]))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&file)?, source);
+    }
+    let edit = json!({"key":"packet-limiter.interval","value":"3"});
+    assert!(
+        app.call(
+            "saveServerProperties",
+            &json!(["proxy", [props[0], edit, edit]])
+        )
+        .is_err()
+    );
+    success(app.call("saveServerProperties", &json!(["proxy", [props[0], edit]]))?)?;
+    assert_eq!(
+        fs::read_to_string(&file)?,
+        source.replace("interval=1", "interval=3")
+    );
+    Ok(())
+}
+
+#[test]
 fn legacy_velocity_link_edit_and_detach() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let app = App::new(dir.path())?;

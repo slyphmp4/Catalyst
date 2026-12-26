@@ -91,6 +91,7 @@ struct Server {
     catalog: Option<Entity<Catalog>>,
     plugins: Option<Entity<Catalog>>,
     network_busy: bool,
+    tunnel_prompt: Option<String>,
     network_result: Option<Result<String, String>>,
     analytics: Option<Entity<Analytics>>,
 }
@@ -118,6 +119,7 @@ impl Server {
             catalog: None,
             plugins: None,
             network_busy: false,
+            tunnel_prompt: None,
             network_result: None,
             analytics: None,
         }
@@ -157,7 +159,7 @@ struct Desktop {
     service: Arc<Services>,
     registry: Entity<Registry>,
     page: Page,
-    transition: motion::Transition,
+    transition: motion::Route,
     server_transition: motion::Transition,
     history: history::History,
     server: Option<Server>,

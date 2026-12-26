@@ -5,6 +5,7 @@ use crate::{
     util,
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use network::can_link_backend;
 pub(crate) use network::{change, decorate, linked, member, validate_start};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -152,7 +153,41 @@ fn editable(section: &str, k: &str, connected: bool) -> bool {
                     | "ping-passthrough"
             ) || k == "online-mode" && !connected
         }
-        "advanced" | "query" | "ping-passthrough" | "packet-limiter" => true,
+        "advanced" => matches!(
+            k,
+            "compression-threshold"
+                | "compression-level"
+                | "login-ratelimit"
+                | "connection-timeout"
+                | "read-timeout"
+                | "haproxy-protocol"
+                | "tcp-fast-open"
+                | "bungee-plugin-message-channel"
+                | "show-ping-requests"
+                | "failover-on-unexpected-server-disconnect"
+                | "announce-proxy-commands"
+                | "log-command-executions"
+                | "log-player-connections"
+                | "accepts-transfers"
+                | "enable-reuse-port"
+                | "command-rate-limit"
+                | "forward-commands-if-rate-limited"
+                | "kick-after-rate-limited-commands"
+                | "tab-complete-rate-limit"
+                | "kick-after-rate-limited-tab-completes"
+        ),
+        "query" => matches!(k, "enabled" | "port" | "map" | "show-plugins"),
+        "ping-passthrough" => matches!(
+            k,
+            "version" | "players" | "description" | "favicon" | "modinfo"
+        ),
+        "packet-limiter" => matches!(
+            k,
+            "interval"
+                | "packets-per-second"
+                | "bytes-per-second"
+                | "decompressed-bytes-per-second"
+        ),
         _ => false,
     }
 }
@@ -204,11 +239,11 @@ pub fn properties(app: &App, id: &str, root: &Path, edits: Option<&Value>) -> Re
             changes.first() == lines.first(),
             "velocity.toml changed. Reload before saving."
         );
+        ensure!(changes.len() <= 257, "Too many Velocity settings");
+        let mut seen = std::collections::HashSet::new();
         for edit in changes.iter().skip(1) {
             let key = edit["key"].as_str().context("Missing setting")?;
-            if key == "server-port" {
-                continue;
-            }
+            ensure!(seen.insert(key), "Duplicate Velocity setting");
             let before = lines
                 .iter()
                 .skip(1)
@@ -219,7 +254,7 @@ pub fn properties(app: &App, id: &str, root: &Path, edits: Option<&Value>) -> Re
                 continue;
             }
             ensure!(
-                !s.contains(['\n', '\r', '\0']) && s.len() <= 4096,
+                !s.chars().any(char::is_control) && s.len() <= 4096,
                 "Invalid {key}"
             );
             let entry = if let Some((section, k)) = key.split_once('.') {
@@ -233,7 +268,15 @@ pub fn properties(app: &App, id: &str, root: &Path, edits: Option<&Value>) -> Re
             } else if old_value.is_integer() {
                 let n = s.parse::<i32>()?;
                 match key {
-                    "show-max-players" => ensure!(n > 0, "Invalid capacity"),
+                    "show-max-players" | "packet-limiter.interval" => {
+                        ensure!(n > 0, "Invalid {key}")
+                    }
+                    key if key.ends_with("timeout")
+                        || key.ends_with("ratelimit")
+                        || key.ends_with("rate-limit") =>
+                    {
+                        ensure!(n >= 0, "Invalid {key}")
+                    }
                     "query.port" => ensure!((1024..=65535).contains(&n), "Invalid query port"),
                     "advanced.compression-level" => {
                         ensure!((-1..=9).contains(&n), "Invalid compression level")
@@ -242,6 +285,15 @@ pub fn properties(app: &App, id: &str, root: &Path, edits: Option<&Value>) -> Re
                 }
                 toml_edit::Value::from(n as i64)
             } else {
+                if key == "ping-passthrough" {
+                    ensure!(
+                        matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "disabled" | "mods" | "description" | "all"
+                        ),
+                        "Invalid ping-passthrough mode"
+                    );
+                }
                 toml_edit::Value::from(s)
             };
             *next.decor_mut() = old_value.decor().clone();
