@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 
 /**
  * Lightweight built-in HTTP server providing REST API endpoints
- * for the Catalyst Electron app to consume analytics data.
+ * for the Catalyst desktop app to consume analytics data.
  *
  * Security features:
  * - API key authentication
