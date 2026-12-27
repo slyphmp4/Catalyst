@@ -175,23 +175,30 @@ fn summary(records: &[Value], short: bool, cx: &Context<Desktop>) -> Div {
         ))
 }
 
+// GPUI blends a custom button's idle colour with transparency. Explicitly
+// fill these larger hit areas so they match the neighbouring stat tiles.
+fn card(id: impl Into<ElementId>, p: Palette, cx: &App) -> Button {
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(p.panel)
+                .hover(p.hover)
+                .active(p.selected)
+                .foreground(p.text),
+        )
+        .bg(p.panel)
+        .h_auto()
+        .px_4()
+        .rounded(px(Metrics::CARD_RADIUS))
+}
+
 /// The two ways to add a server, kept on the home page so they're one click away.
 fn quick_actions(short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let action = |id: &'static str, title: &'static str, detail: &'static str| {
-        Button::new(id)
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(p.panel)
-                    .hover(p.hover)
-                    .active(p.selected)
-                    .foreground(p.text),
-            )
+        card(id, p, cx)
             .flex_1()
-            .h_auto()
-            .px_4()
             .py(px(if short { 10. } else { 16. }))
-            .rounded(px(Metrics::CARD_RADIUS))
             .child(
                 row()
                     .w_full()
@@ -265,18 +272,8 @@ fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
     let open = id.clone();
     div()
         .child(
-            Button::new(SharedString::from(format!("home-server-{id}")))
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(p.panel)
-                        .hover(p.hover)
-                        .active(p.secondary)
-                        .foreground(p.text),
-                )
-                .rounded(px(Metrics::CARD_RADIUS))
+            card(SharedString::from(format!("home-server-{id}")), p, cx)
                 .w_full()
-                .h_auto()
-                .px_4()
                 .py(px(inset))
                 .accessibility_label(format!("Open {name}"))
                 .on_click(cx.listener(move |this, _, w, cx| this.open_server(&open, false, w, cx)))
@@ -357,6 +354,7 @@ fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
                                     .active(p.danger.opacity(0.3))
                                     .foreground(p.text),
                             )
+                            .bg(p.control)
                             .rounded_full()
                             .h(px(34.))
                             .w(px(72.))

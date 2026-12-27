@@ -137,6 +137,19 @@ stop_window
 printf '%s\n' '{"theme":"dark","hideAddresses":true}' > "$profile/desktop.json"
 jq '.[0].name = "Survival — Северный архипелаг / Карта для друзей, сезон 26.4"' "$profile/servers.json" > "$profile/test-servers.json"
 mv "$profile/test-servers.json" "$profile/servers.json"
+# The first pass captured the missing-data view. Load a short synthetic
+# history after shutdown for the chart and performance tabs.
+analytics="$profile/servers/hybrid/plugins/CatalystAnalytics/data"
+mkdir -p "$analytics"
+jq -n '
+  [2,3,7,5,4,6,9,12,10,7,9,8] | to_entries |
+  map({timestamp: ((1700000000 + 300 * .key) | todateiso8601), players: .value,
+       tps: (20 - .value / 20), mspt: (4 + .value), usedMB: (640 + 16 * .value), maxMB: 2048}) as $data |
+  {lastUpdated: $data[-1].timestamp,
+   overview: {currentOnline: 8, peakOnline: 12, currentTps: 19.6, currentMspt: 12,
+              memoryUsedMB: 768, memoryMaxMB: 2048, serverStartTime: $data[0].timestamp},
+   timeline: $data, tps: $data, mspt: $data, memory: $data}
+' > "$analytics/analytics.json"
 launch_window
 capture_window dark-home
 xdotool windowsize --sync "$window" 820 550
@@ -152,6 +165,13 @@ click_at 88 100
 capture_window compact-return
 expect_change compact-overview compact-settings
 expect_change compact-settings compact-return
+click_at 630 100
+capture_window compact-history
+xdotool windowsize --sync "$window" 1170 770
+capture_window history
+click_at 594 210
+capture_window performance
+expect_change history performance
 
 # Check side-by-side and overlay layouts in a synthetic profile. No
 # provider key, outgoing messages or running servers are needed.

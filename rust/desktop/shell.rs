@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use super::{
     Desktop, Page, TABS, Tab, dashboard,
-    design::{self, Metrics, Palette, TypeRole, column, row, text, typography},
+    design::{self, Metrics, PageLayout, Palette, TypeRole, column, row, text, typography},
     motion,
 };
 
@@ -26,13 +26,16 @@ impl Render for Desktop {
         let notice = self.preferences.read(cx).update_notice(cx);
         let page = motion::selection("main-page", self.page as usize, w, cx);
         let stage = page.page(column().flex_1().min_h_0().min_w_0().overflow_hidden());
-        let compact = w.viewport_size().width < px(1090.);
         let assistant_on = self.assistant.read(cx).enabled();
         let assistant = motion::selection(
             "assistant-width",
             usize::from(self.show_assistant && assistant_on),
             w,
             cx,
+        );
+        let layout = PageLayout::new(
+            w.viewport_size().width,
+            if assistant_on { assistant.position } else { 0. },
         );
         if assistant_on && self.show_assistant {
             let detail = self.page_detail(cx);
@@ -43,7 +46,7 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(p.background)
             .text_color(p.text)
-            .child(super::smooth::layer(cx.reduce_motion()))
+            .child(super::smooth::layer(cx.reduce_motion(), layout))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, w, cx| this.go(true, w, cx)),
@@ -52,7 +55,7 @@ impl Render for Desktop {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, w, cx| this.go(false, w, cx)),
             )
-            .child(self.toolbar(cx))
+            .child(self.toolbar(layout, cx))
             .child(
                 row()
                     .relative()
@@ -81,25 +84,24 @@ impl Render for Desktop {
                                     .child(stage.child(content)),
                             ),
                     )
-                    .when(assistant.position > 0. && assistant_on, |ui| {
+                    .when(layout.sidebar > Pixels::ZERO, |ui| {
                         // Only the viewport changes width. Keep the conversation at
                         // its final line length so text doesn't rewrap on every frame.
-                        const WIDTH: f32 = 352.;
                         ui.child(
                             column()
-                                .w(px(WIDTH * assistant.position))
+                                .w(layout.sidebar)
                                 .min_w_0()
                                 .overflow_hidden()
                                 .max_w_full()
                                 .h_full()
                                 .min_h_0()
-                                .when(compact, |ui| {
+                                .when(layout.overlay, |ui| {
                                     ui.absolute().right_0().bottom_0().top_0().occlude()
                                 })
                                 .flex_shrink_0()
                                 .child(
                                     column()
-                                        .w(px(WIDTH))
+                                        .w(px(PageLayout::SIDEBAR))
                                         .h_full()
                                         .min_h_0()
                                         .border_l_1()
@@ -117,7 +119,7 @@ impl Render for Desktop {
 }
 
 impl Desktop {
-    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, layout: PageLayout, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let dashboard = self.page == Page::Dashboard;
         let left = if self.page == Page::Server {
@@ -147,35 +149,31 @@ impl Desktop {
             }))
             .pt(px(12.))
             .flex_shrink_0()
-            .px(px(Metrics::PAGE_INSET))
-            .child(
-                row()
-                    .w_full()
-                    .max_w(px(Metrics::FRAME))
-                    .mx_auto()
-                    .justify_between()
-                    .child(left)
-                    .when(self.assistant.read(cx).enabled(), |bar| {
-                        bar.child(
-                            glyph_button(
-                                "open-assistant",
-                                "Assistant",
-                                if self.show_assistant {
-                                    "icons/message-circle-filled.svg"
-                                } else {
-                                    "icons/message-circle.svg"
-                                },
-                                if self.show_assistant { p.text } else { p.muted },
-                                Metrics::NAV_HEIGHT,
-                            )
-                            .selected(self.show_assistant)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_assistant = !this.show_assistant;
-                                cx.notify();
-                            })),
+            .pl(layout.left)
+            .pr(layout.right)
+            .child(row().w_full().justify_between().child(left).when(
+                self.assistant.read(cx).enabled(),
+                |bar| {
+                    bar.child(
+                        glyph_button(
+                            "open-assistant",
+                            "Assistant",
+                            if self.show_assistant {
+                                "icons/message-circle-filled.svg"
+                            } else {
+                                "icons/message-circle.svg"
+                            },
+                            if self.show_assistant { p.text } else { p.muted },
+                            Metrics::NAV_HEIGHT,
                         )
-                    }),
-            )
+                        .selected(self.show_assistant)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_assistant = !this.show_assistant;
+                            cx.notify();
+                        })),
+                    )
+                },
+            ))
     }
 
     /// The page switcher: a floating pill with an icon and a label per page, so the

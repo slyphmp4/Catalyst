@@ -7,6 +7,7 @@
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
+use super::design::{Metrics, PageLayout};
 use gpui_kit::*;
 
 /// How many lines one wheel notch scrolls; GPUI's own handler uses one line height per line.
@@ -34,20 +35,23 @@ thread_local! {
 
 /// The x a wheel event should land at when it happened beside the page column,
 /// or `None` when it is already over the column (or the window is narrow).
-fn into_column(x: Pixels, window: &Window) -> Option<Pixels> {
-    let width = window.viewport_size().width;
-    let frame = px(crate::desktop::design::Metrics::FRAME);
-    if width <= frame + px(48.) {
+fn into_column(x: Pixels, layout: PageLayout) -> Option<Pixels> {
+    // Don't redirect a gesture over the conversation into the page behind it.
+    if x >= layout.sidebar_start || layout.left <= px(Metrics::PAGE_INSET) {
         return None;
     }
-    let left = (width - frame) / 2. + px(24.);
-    let right = width - left;
-    (x < left || x > right).then(|| x.clamp(left, right))
+    // Aim one inset inside the scroll surface. Gestures already on a
+    // control at the edge should keep their original hit target.
+    let right = layout.page_width - layout.left;
+    (x < layout.left || x > right).then(|| {
+        let inset = px(Metrics::PAGE_INSET);
+        x.clamp(layout.left + inset, right - inset)
+    })
 }
 
 /// An invisible full-size layer that installs the wheel interceptor while painting.
 /// Put it first in the root so its capture listener runs before any scroll area.
-pub fn layer(reduce_motion: bool) -> impl IntoElement {
+pub fn layer(reduce_motion: bool, layout: PageLayout) -> impl IntoElement {
     let glide = GLIDE.with(Rc::clone);
     canvas(
         |_, _, _| {},
@@ -66,11 +70,11 @@ pub fn layer(reduce_motion: bool) -> impl IntoElement {
             autoscroll::listen(window);
             // Pages sit in a centred column. A wheel over the empty sides would hit no
             // scroll area, so it is replayed just inside the column instead.
-            window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
-                let Some(x) = into_column(event.position.x, window) else {
+                let Some(x) = into_column(event.position.x, layout) else {
                     return;
                 };
                 cx.stop_propagation();
@@ -99,7 +103,7 @@ pub fn layer(reduce_motion: bool) -> impl IntoElement {
                     state.remaining = Point::default();
                 }
                 state.anchor = event.position;
-                if let Some(x) = into_column(event.position.x, window) {
+                if let Some(x) = into_column(event.position.x, layout) {
                     state.anchor.x = x;
                 }
                 state.remaining.x += line * lines.x;
@@ -165,7 +169,20 @@ fn step(glide: Rc<RefCell<Glide>>, modifiers: Modifiers, window: &mut Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::wheel_fraction;
+    use super::{PageLayout, into_column, px, wheel_fraction};
+
+    #[test]
+    fn page_gutters_scroll_the_page_but_never_capture_the_assistant() {
+        let wide = PageLayout::new(px(1600.), 1.);
+        assert_eq!(into_column(px(0.), wide), Some(px(168.)));
+        assert_eq!(into_column(px(1247.), wide), Some(px(1080.)));
+        assert_eq!(into_column(px(1248.), wide), None);
+        assert_eq!(into_column(px(1599.), wide), None);
+        let small = PageLayout::new(px(1080.), 1.);
+        assert_eq!(into_column(px(1079.), small), None);
+        assert_eq!(into_column(px(60.), small), None);
+        assert_eq!(into_column(px(0.), small), Some(px(84.)));
+    }
 
     #[test]
     fn same_distance_after_a_sixth_of_a_second_at_different_refresh_rates() {

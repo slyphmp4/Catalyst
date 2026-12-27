@@ -31,6 +31,40 @@ impl Metrics {
     pub const CARD_RADIUS: f32 = 16.;
 }
 
+/// The toolbar and wheel handler need the same column as the page even
+/// while the assistant is sliding in. A floating panel never shrinks the page.
+#[derive(Clone, Copy)]
+pub(super) struct PageLayout {
+    pub overlay: bool,
+    pub sidebar: Pixels,
+    pub left: Pixels,
+    pub right: Pixels,
+    pub page_width: Pixels,
+    pub sidebar_start: Pixels,
+}
+
+impl PageLayout {
+    pub const SIDEBAR: f32 = 352.;
+
+    pub fn new(width: Pixels, progress: f32) -> Self {
+        let sidebar = px(Self::SIDEBAR * progress);
+        let overlay = width < px(1090.);
+        let sidebar_start = width - sidebar;
+        let page_width = if overlay { width } else { sidebar_start };
+        let inset = |available: Pixels| {
+            ((available - px(Metrics::FRAME)) / 2.).max(px(Metrics::PAGE_INSET))
+        };
+        Self {
+            overlay,
+            sidebar,
+            left: inset(page_width),
+            right: inset(width),
+            page_width,
+            sidebar_start,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum TypeRole {
     Title,
@@ -512,7 +546,22 @@ pub fn server_icon(record: &Value, size: f32, _cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hsla, Palette, Rgba};
+    use super::{Hsla, PageLayout, Palette, Rgba, px};
+
+    #[test]
+    fn header_tracks_the_page_while_the_assistant_button_stays_put() {
+        for (window, progress, left, right) in [
+            (820., 1., 24., 24.),
+            (1170., 0., 105., 105.),
+            (1170., 0.25, 61., 105.),
+            (1170., 1., 24., 105.),
+            (1600., 1., 144., 320.),
+        ] {
+            let frame = PageLayout::new(px(window), progress);
+            assert_eq!(frame.left, px(left));
+            assert_eq!(frame.right, px(right));
+        }
+    }
 
     fn luminance(color: Hsla) -> f32 {
         let c = Rgba::from(color);

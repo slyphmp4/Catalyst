@@ -372,10 +372,69 @@ impl Render for Analytics {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll(window, cx);
         let p = Palette::of(cx);
-        let last = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.last_sample);
+        let refresh = capsule("analytics-refresh")
+            .label("Refresh")
+            .loading(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.refresh(window, cx);
+                cx.notify();
+            }));
+        let mut page = column()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap_3()
+            .text_color(p.text);
+        // Keep the explanation and its action together even while reading
+        // the first sample. A short loading state should not move the button.
+        let Some(snapshot) = &self.snapshot else {
+            let (title, detail) = match &self.read_status {
+                ReadStatus::Failed(message) => ("Couldn't read analytics", message.as_str()),
+                ReadStatus::Missing if !self.supported => (
+                    "Not supported",
+                    "Analytics works with Paper, Purpur and Cardboard servers.",
+                ),
+                ReadStatus::Missing if !self.enabled => {
+                    ("Analytics is off", "Turn it on in the server's settings.")
+                }
+                ReadStatus::Missing => ("No data yet", "Start the server to collect activity."),
+                _ => ("Analytics", "Loading…"),
+            };
+            return page.child(
+                row()
+                    .gap_4()
+                    .p_4()
+                    .rounded(px(Metrics::CARD_RADIUS))
+                    .bg(p.panel)
+                    .child(
+                        svg()
+                            .path("icons/chart-no-axes-column.svg")
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .text_color(p.muted),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                typography(TypeRole::Label)
+                                    .when(matches!(self.read_status, ReadStatus::Failed(_)), |el| {
+                                        el.text_color(p.danger)
+                                    })
+                                    .child(title),
+                            )
+                            .child(
+                                typography(TypeRole::Subhead)
+                                    .text_color(p.muted)
+                                    .child(detail.to_owned()),
+                            ),
+                    )
+                    .child(refresh),
+            );
+        };
+        let last = snapshot.last_sample;
         let live = self.online
             && self.enabled
             && self.supported
@@ -388,14 +447,13 @@ impl Render for Analytics {
                     < 120
             });
         // A short status pill: live data, or why the numbers below are not current.
-        let status = match (&self.snapshot, &self.read_status) {
-            (_, _) if live => "Live",
-            (None, _) => "No data yet",
-            (Some(_), _) if !self.online => "Server offline",
-            (Some(_), _) if !self.enabled => "Analytics off",
-            (Some(_), _) if !self.supported => "Not supported",
-            (Some(_), ReadStatus::Failed(_)) => "Refresh failed",
-            (Some(_), _) => "Waiting for data",
+        let status = match &self.read_status {
+            _ if live => "Live",
+            _ if !self.online => "Server offline",
+            _ if !self.enabled => "Analytics off",
+            _ if !self.supported => "Not supported",
+            ReadStatus::Failed(_) => "Refresh failed",
+            _ => "Waiting for data",
         };
         let updated = last.map(|last| {
             let last = last.with_timezone(&chrono::Local);
@@ -412,47 +470,28 @@ impl Render for Analytics {
             .child(
                 row()
                     .gap_3()
-                    .when(self.snapshot.is_some(), |el| {
-                        el.child(
-                            row()
-                                .gap_2()
-                                .px_3()
-                                .h(px(30.))
-                                .rounded_full()
-                                .bg(p.panel)
-                                .child(div().size(px(7.)).rounded_full().bg(if live {
-                                    p.positive
-                                } else {
-                                    p.tertiary
-                                }))
-                                .child(typography(TypeRole::Footnote).child(status)),
-                        )
-                    })
+                    .child(
+                        row()
+                            .gap_2()
+                            .px_3()
+                            .h(px(30.))
+                            .rounded_full()
+                            .bg(p.panel)
+                            .child(div().size(px(7.)).rounded_full().bg(if live {
+                                p.positive
+                            } else {
+                                p.tertiary
+                            }))
+                            .child(typography(TypeRole::Footnote).child(status)),
+                    )
                     .children(updated.map(|updated| {
                         typography(TypeRole::Footnote)
                             .text_color(p.muted)
                             .child(updated)
                     })),
             )
-            .child(
-                row().gap_2().child(
-                    capsule("analytics-refresh")
-                        .ghost()
-                        .label("Refresh")
-                        .loading(self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.refresh(window, cx);
-                            cx.notify();
-                        })),
-                ),
-            );
-        let mut page = column()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .gap_3()
-            .text_color(p.text)
-            .child(headline);
+            .child(refresh.ghost());
+        page = page.child(headline);
         if let ReadStatus::Failed(message) = &self.read_status {
             page = page.child(
                 typography(TypeRole::Subhead)
@@ -460,39 +499,6 @@ impl Render for Analytics {
                     .child(format!("Couldn't read analytics: {message}")),
             );
         }
-        let Some(snapshot) = &self.snapshot else {
-            if self.busy {
-                return page.child(
-                    typography(TypeRole::Subhead)
-                        .text_color(p.muted)
-                        .child("Loading…"),
-                );
-            }
-            if matches!(self.read_status, ReadStatus::Missing) {
-                let (title, detail) = if !self.supported {
-                    (
-                        "Not supported",
-                        "Analytics works with Paper, Purpur and Cardboard servers.",
-                    )
-                } else if !self.enabled {
-                    ("Analytics is off", "Turn it on in the server's settings.")
-                } else {
-                    ("No data yet", "Start the server to collect activity.")
-                };
-                return page.child(
-                    column()
-                        .gap_2()
-                        .pt(px(Metrics::PAGE_INSET))
-                        .child(typography(TypeRole::Headline).child(title))
-                        .child(
-                            typography(TypeRole::Subhead)
-                                .text_color(p.muted)
-                                .child(detail),
-                        ),
-                );
-            }
-            return page;
-        };
         let target = cx.weak_entity();
         let (tabs, frame) = segmented(
             "analytics-tabs",
