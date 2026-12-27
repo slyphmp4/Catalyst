@@ -30,12 +30,20 @@ try=[]
 [advanced]
 compression-level=-1
 TOML
+launch_window() {
+  target/debug/catalyst --data-dir "$profile" &
+  pid=$!
+  trap 'kill "$pid" || true' EXIT
+  window=$(timeout 50 xdotool search --sync --onlyvisible --name '^Catalyst$' | head -1)
+  xdotool windowfocus --sync "$window"
+}
+stop_window() {
+  kill "$pid"
+  wait "$pid" || true
+  trap - EXIT
+}
 printf '%s\n' '{"theme":"light","hideAddresses":true}' > "$profile/desktop.json"
-target/debug/catalyst --data-dir "$profile" &
-pid=$!
-trap 'kill "$pid" || true' EXIT
-window=$(timeout 50 xdotool search --sync --onlyvisible --name '^Catalyst$' | head -1)
-xdotool windowfocus --sync "$window"
+launch_window
 capture_window() {
   sleep 2
   kill -0 "$pid"
@@ -101,7 +109,9 @@ grep -Eq '^online-mode=true' "$profile/servers/hub/server.properties"
 grep -Eq '^server-port=25590' "$profile/servers/hub/server.properties"
 open_command "create new"
 capture_window create
-xdotool key Escape
+# The editor deliberately disables Escape while it owns a form. Click
+# Cancel on step one to close it before testing the other destinations.
+click_at 460 557
 sleep 1
 open_command "servers"
 capture_window servers
@@ -109,25 +119,25 @@ open_command "settings"
 capture_window preferences
 kill -0 "$pid"
 # Require a visible response, including navigation after the search closes.
-for state in palette cardboard mods plugins settings components velocity network properties create; do
-  changed=$(compare -metric AE "$output/home.png" "$output/$state.png" null: 2>&1 || true)
-  echo "$state changed $changed pixels"
+expect_change() {
+  local changed
+  changed=$(compare -metric AE "$output/$1.png" "$output/$2.png" null: 2>&1 || true)
+  echo "$1 -> $2 changed $changed pixels"
   awk -v n="$changed" 'BEGIN {exit !(n+0>2000)}'
+}
+for state in palette cardboard mods plugins settings components velocity network properties create; do
+  expect_change home "$state"
 done
+expect_change create servers
+expect_change servers preferences
 
 # Exercise a compact dark window with a name long enough to compete with
 # both the status in the header and the Start button on the dashboard.
-kill "$pid"
-wait "$pid" || true
-trap - EXIT
+stop_window
 printf '%s\n' '{"theme":"dark","hideAddresses":true}' > "$profile/desktop.json"
 jq '.[0].name = "Survival — Северный архипелаг / Карта для друзей, сезон 26.4"' "$profile/servers.json" > "$profile/test-servers.json"
 mv "$profile/test-servers.json" "$profile/servers.json"
-target/debug/catalyst --data-dir "$profile" &
-pid=$!
-trap 'kill "$pid" || true' EXIT
-window=$(timeout 50 xdotool search --sync --onlyvisible --name '^Catalyst$' | head -1)
-xdotool windowfocus --sync "$window"
+launch_window
 capture_window dark-home
 xdotool windowsize --sync "$window" 820 550
 capture_window compact-home
@@ -140,4 +150,18 @@ click_at 88 100
 click_at 430 100
 click_at 88 100
 capture_window compact-return
+expect_change compact-overview compact-settings
+expect_change compact-settings compact-return
+
+# Check side-by-side and overlay layouts in a synthetic profile. No
+# provider key, outgoing messages or running servers are needed.
+stop_window
+printf '%s\n' '{"enabled":true}' > "$profile/ai_assistant_settings.json"
+launch_window
+capture_window assistant-closed
+open_command "open ai assistant"
+capture_window assistant
+expect_change assistant-closed assistant
+xdotool windowsize --sync "$window" 820 550
+capture_window compact-assistant
 kill -0 "$pid"

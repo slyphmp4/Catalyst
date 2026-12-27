@@ -20,13 +20,16 @@ pub(super) fn view(
     let p = Palette::of(cx);
     let registry = this.registry.read(cx);
     let count = registry.records.len();
+    // At the minimum height keep two rows and both actions above the dock.
+    // Keep the text, hit areas and horizontal grid identical at both sizes.
+    let short = window.viewport_size().height < px(665.);
     let loading = registry.loading;
     let error = registry.error.clone();
     let cards = registry.records.iter().enumerate().map(|(index, record)| {
         motion::rise(
             SharedString::from(format!("home-card-{}", text(record, "id"))),
             index,
-            server_card(record, cx),
+            server_card(record, short, cx),
         )
     });
     let servers = if !loading && error.is_none() && count == 0 {
@@ -72,7 +75,7 @@ pub(super) fn view(
             )
     } else {
         column()
-            .gap_3()
+            .gap(px(if short { 8. } else { 12. }))
             .child(section_title("Servers", p))
             .when(loading && count == 0, |el| {
                 el.child(
@@ -84,15 +87,15 @@ pub(super) fn view(
             })
             .child(div().grid().grid_cols(2).gap_3().children(cards))
     };
-    let summary = (count > 0).then(|| summary(&registry.records, cx));
-    let actions = (count > 0).then(|| quick_actions(cx));
+    let summary = (count > 0).then(|| summary(&registry.records, short, cx));
+    let actions = (count > 0).then(|| quick_actions(short, cx));
     design::faded(
         design::scroll("family-home").child(
             column()
                 .w_full()
-                .pt(px(12.))
-                .gap(px(24.))
-                .pb(px(Metrics::PAGE_INSET))
+                .pt(px(if short { 8. } else { 12. }))
+                .gap(px(if short { 16. } else { 24. }))
+                .pb(px(if short { 12. } else { Metrics::PAGE_INSET }))
                 .when_some(error, |ui, e| {
                     ui.child(design::error(e, cx)).child(
                         Button::new("home-retry")
@@ -112,7 +115,7 @@ pub(super) fn view(
 
 /// The animated count and total share a tile. Read each record only once and
 /// avoid allocating an extra list of online servers on every animation frame.
-fn summary(records: &[Value], cx: &Context<Desktop>) -> Div {
+fn summary(records: &[Value], short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let mut online = 0;
     let mut players = 0_u64;
@@ -134,7 +137,7 @@ fn summary(records: &[Value], cx: &Context<Desktop>) -> Div {
             .min_w_0()
             .gap(px(6.))
             .px_4()
-            .py_3()
+            .py(px(if short { 8. } else { 12. }))
             .rounded(px(Metrics::CARD_RADIUS))
             .bg(p.panel)
             .child(
@@ -173,7 +176,7 @@ fn summary(records: &[Value], cx: &Context<Desktop>) -> Div {
 }
 
 /// The two ways to add a server, kept on the home page so they're one click away.
-fn quick_actions(cx: &Context<Desktop>) -> Div {
+fn quick_actions(short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let action = |id: &'static str, title: &'static str, detail: &'static str| {
         Button::new(id)
@@ -186,7 +189,8 @@ fn quick_actions(cx: &Context<Desktop>) -> Div {
             )
             .flex_1()
             .h_auto()
-            .p_4()
+            .px_4()
+            .py(px(if short { 10. } else { 16. }))
             .rounded(px(Metrics::CARD_RADIUS))
             .child(
                 row()
@@ -216,7 +220,7 @@ fn quick_actions(cx: &Context<Desktop>) -> Div {
     };
     column()
         .gap_3()
-        .child(section_title("Add a server", p))
+        .when(!short, |el| el.child(section_title("Add a server", p)))
         .child(
             row()
                 .gap_3()
@@ -247,7 +251,7 @@ fn section_title(title: &'static str, p: Palette) -> Div {
 }
 
 /// One server as a card: the whole card opens it, the corner button starts or stops it.
-fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
+fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let id = text(record, "id").to_owned();
     let name = text(record, "name").to_owned();
@@ -256,6 +260,7 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
     let idle = matches!(status, "Offline" | "Idle");
     let caption = format!("{} {}", text(record, "framework"), text(record, "version"));
     let players = online.then(|| text(record, "players").replace(' ', ""));
+    let inset = if short { 10. } else { 16. };
     let process = id.clone();
     let open = id.clone();
     div()
@@ -271,13 +276,14 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                 .rounded(px(Metrics::CARD_RADIUS))
                 .w_full()
                 .h_auto()
-                .p_4()
+                .px_4()
+                .py(px(inset))
                 .accessibility_label(format!("Open {name}"))
                 .on_click(cx.listener(move |this, _, w, cx| this.open_server(&open, false, w, cx)))
                 .child(
                     column()
                         .w_full()
-                        .gap_4()
+                        .gap(px(if short { 8. } else { 16. }))
                         .child(
                             row()
                                 .w_full()
@@ -324,7 +330,7 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
         .child(
             div()
                 .absolute()
-                .top(px(19.))
+                .top(px(inset + (40. - 34.) / 2.))
                 .right(px(16.))
                 .when(idle, |ui| {
                     ui.child(

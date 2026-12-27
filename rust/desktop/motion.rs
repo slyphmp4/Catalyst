@@ -1,6 +1,5 @@
 use gpui_kit::*;
 use std::{
-    cell::Cell,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -111,15 +110,16 @@ pub(super) fn glide(
     window: &mut Window,
     cx: &mut App,
 ) -> Frame {
-    let state = window.use_keyed_state(id, cx, |_, _| Cell::new(Glide::settled(target)));
-    let state = state.read(cx);
-    let mut glide = state.get();
-    let frame = glide.advance(target, Instant::now(), duration, cx.reduce_motion());
-    state.set(glide);
-    if glide.since.is_some() {
-        window.request_animation_frame();
-    }
-    frame
+    window.with_global_id(id.into(), |key, window| {
+        window.with_element_state(key, |previous: Option<Glide>, window| {
+            let mut glide = previous.unwrap_or_else(|| Glide::settled(target));
+            let frame = glide.advance(target, Instant::now(), duration, cx.reduce_motion());
+            if glide.since.is_some() {
+                window.request_animation_frame();
+            }
+            (frame, glide)
+        })
+    })
 }
 
 fn critical(t: f32) -> f32 {

@@ -20,22 +20,25 @@ impl TrayExt for Window {
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     {
         self.open_dialog(cx, move |dialog, window, cx| {
-            let p = Palette::of(cx);
-            let viewport = window.viewport_size();
-            // Positioner clamps a popup past the viewport to the bottom margin. Its measured
-            // height can change without re-opening the dialog or giving up its focus trap.
-            let tray = dialog
-                .margin_top(viewport.height)
-                .width((viewport.width - px(Metrics::TRAY_OUTER_INSET * 2.)).min(px(480.)))
-                .entrance(DialogEntrance::FadeSlide)
-                .rounded(px(Metrics::TRAY_RADIUS))
-                .bg(p.tray)
-                .border_0()
-                .shadow(Vec::new())
-                .pt(px(Metrics::TRAY_ACTION_INSET))
-                .pb(px(Metrics::TRAY_ACTION_INSET))
-                .px(px(Metrics::TRAY_TEXT_INSET));
-            build(TypeRole::Body.style(tray), window, cx)
+            build(surface(dialog, window, cx).centered(), window, cx)
         })
     }
+}
+
+/// Shared shape and typography. Search pins the top so filtering results
+/// can't move the text field under the pointer.
+pub(super) fn surface(dialog: Dialog, window: &Window, cx: &App) -> Dialog {
+    let p = Palette::of(cx);
+    let viewport = window.viewport_size();
+    let tray = dialog
+        .width((viewport.width - px(Metrics::TRAY_OUTER_INSET * 2.)).min(px(480.)))
+        .entrance(DialogEntrance::FadeSlide)
+        .rounded(px(Metrics::TRAY_RADIUS))
+        .bg(p.tray)
+        .border_0()
+        .shadow(Vec::new())
+        .pt(px(Metrics::TRAY_ACTION_INSET))
+        .pb(px(Metrics::TRAY_ACTION_INSET))
+        .px(px(Metrics::TRAY_TEXT_INSET));
+    TypeRole::Body.style(tray)
 }

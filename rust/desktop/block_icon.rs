@@ -4,6 +4,7 @@
 //! same one. The textures are drawn here from simple patterns.
 
 use gpui_kit::*;
+use std::sync::{Arc, LazyLock};
 
 /// Pixels per block face edge.
 const GRID: usize = 8;
@@ -130,63 +131,111 @@ pub fn block(key: &str, size: f32) -> impl IntoElement {
     let seed = key.bytes().fold(2166136261u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(16777619)
     });
+    Block { seed, size }
+}
+
+#[derive(IntoElement)]
+struct Block {
+    seed: u32,
+    size: f32,
+}
+
+impl RenderOnce for Block {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // A seed identifies both the material and its grain. Let the element
+        // own its texture so it is released when the server leaves the view.
+        let key = ("block-texture", self.seed as usize).into();
+        let sprite = window.with_global_id(key, |key, window| {
+            window.with_element_state(key, |old: Option<Arc<RenderImage>>, _| {
+                let image = old.unwrap_or_else(|| Arc::new(texture(self.seed)));
+                (image.clone(), image)
+            })
+        });
+        img(sprite).size(px(self.size)).flex_shrink_0()
+    }
+}
+
+// One sprite per block instead of rebuilding 192 paths on every paint.
+// Two device pixels per logical pixel at the largest icon size, with a
+// little headroom. The projection is identical for every material.
+const EDGE: usize = 96;
+const FACE: usize = GRID * GRID;
+const CLEAR: usize = 3 * FACE;
+
+fn cell(x: usize, y: usize) -> usize {
+    let edge = EDGE as f32;
+    let width = edge * 0.84;
+    let top = (edge - width * (0.50 + 0.56)) / 2.;
+    // Invert the diamond and side transforms in units of one block width.
+    let x = (x as f32 + 0.5 - edge / 2.) / width;
+    let y = (y as f32 + 0.5 - top) / width;
+    let seam = 0.5 - 0.5 * x.abs();
+    let (face, u, v) = if y < seam {
+        (0, 2. * y + x, 2. * y - x)
+    } else if x < 0. {
+        (1, 1. + 2. * x, (y - seam) / 0.56)
+    } else {
+        (2, 2. * x, (y - seam) / 0.56)
+    };
+    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+        return CLEAR;
+    }
+    face * FACE + (v * GRID as f32) as usize * GRID + (u * GRID as f32) as usize
+}
+
+fn texture(seed: u32) -> RenderImage {
+    static CELLS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        (0..EDGE * EDGE)
+            .map(|i| cell(i % EDGE, i / EDGE) as u8)
+            .collect()
+    });
     let kind = KINDS[(seed >> 7) as usize % KINDS.len()];
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let s = f32::from(bounds.size.width.min(bounds.size.height));
-            let w = s * 0.84;
-            let height = w * 0.56;
-            let top = (s - (w / 2. + height)) / 2.;
-            let center = s / 2.;
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            // Corners of the top face (a diamond) and the drop of the sides.
-            let t = (center, top);
-            let r = (center + w / 2., top + w / 4.);
-            let b = (center, top + w / 2.);
-            let l = (center - w / 2., top + w / 4.);
-            // Each face as an origin and two edge vectors spanning it.
-            let faces = [
-                (
-                    0u32,
-                    t,
-                    (r.0 - t.0, r.1 - t.1),
-                    (l.0 - t.0, l.1 - t.1),
-                    1.0f32,
-                ),
-                (1, l, (b.0 - l.0, b.1 - l.1), (0., height), 0.78),
-                (2, b, (r.0 - b.0, r.1 - b.1), (0., height), 0.6),
-            ];
-            // Cells overlap by a hair so no seams show between them.
-            let bleed = 0.35 / s;
-            for (face, origin, u, v, light) in faces {
-                for y in 0..GRID {
-                    for x in 0..GRID {
-                        let corner = |cu: f32, cv: f32| {
-                            at(
-                                origin.0 + u.0 * cu + v.0 * cv,
-                                origin.1 + u.1 * cu + v.1 * cv,
-                            )
-                        };
-                        let u0 = x as f32 / GRID as f32 - bleed;
-                        let u1 = (x + 1) as f32 / GRID as f32 + bleed;
-                        let v0 = y as f32 / GRID as f32 - bleed;
-                        let v1 = (y + 1) as f32 / GRID as f32 + bleed;
-                        let mut path = PathBuilder::fill();
-                        path.move_to(corner(u0, v0));
-                        path.line_to(corner(u1, v0));
-                        path.line_to(corner(u1, v1));
-                        path.line_to(corner(u0, v1));
-                        path.close();
-                        if let Ok(path) = path.build() {
-                            let color = texel(kind, seed, face, x, y);
-                            window.paint_path(path, shade(color, light));
-                        }
-                    }
-                }
+    let mut palette = [[0u8; 4]; CLEAR + 1];
+    for (i, pixel) in palette[..CLEAR].iter_mut().enumerate() {
+        let face = i / FACE;
+        let color = texel(kind, seed, face as u32, i % GRID, i % FACE / GRID);
+        let lit = shade(color, [1., 0.78, 0.6][face]);
+        let [r, g, b, a] = u32::from(Rgba::from(lit)).to_be_bytes();
+        *pixel = [b, g, r, a]; // GPUI takes BGRA.
+    }
+    let mut image = image::RgbaImage::new(EDGE as u32, EDGE as u32);
+    for (pixel, &cell) in image.pixels_mut().zip(CELLS.iter()) {
+        pixel.0 = palette[cell as usize];
+    }
+    RenderImage::new([image::Frame::new(image)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn projection_keeps_all_three_faces_and_has_no_internal_gaps() {
+        let mut seen = [false; CLEAR + 1];
+        for y in 0..EDGE {
+            let row = (0..EDGE).map(|x| cell(x, y)).collect::<Vec<_>>();
+            for &index in &row {
+                seen[index] = true;
             }
-        },
-    )
-    .size(px(size))
-    .flex_shrink_0()
+            if let Some(first) = row.iter().position(|&i| i != CLEAR) {
+                let last = EDGE - first;
+                assert!(!row[first..last].contains(&CLEAR));
+            }
+        }
+        assert!(seen.into_iter().all(|v| v));
+        assert_eq!(cell(48, 20) / FACE, 0);
+        assert_eq!(cell(20, 54) / FACE, 1);
+        assert_eq!(cell(76, 54) / FACE, 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn block_textures_are_deterministic_with_transparent_corners() {
+        let first = texture(17);
+        let bytes = first.as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), EDGE * EDGE * 4);
+        assert_eq!(bytes[3], 0);
+        assert_eq!(bytes[4 * (EDGE * 48 + 48) + 3], 255);
+        assert_eq!(texture(17).as_bytes(0).unwrap(), bytes);
+        assert_ne!(texture(18).as_bytes(0).unwrap(), bytes);
+    }
 }

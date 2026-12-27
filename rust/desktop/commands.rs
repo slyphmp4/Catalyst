@@ -1,6 +1,5 @@
 use super::{
     design::{Palette, TypeRole, scroll, typography},
-    tray::TrayExt,
     *,
 };
 use gpui_kit::component::{
@@ -160,8 +159,12 @@ impl Desktop {
                 scroll: ScrollHandle::new(),
             }
         });
-        w.open_tray(cx, move |dialog, _, _| {
-            dialog.close_button(false).child(view.clone())
+        w.open_dialog(cx, move |dialog, window, cx| {
+            let top = ((window.viewport_size().height - px(480.)) * 0.45).clamp(px(24.), px(160.));
+            tray::surface(dialog, window, cx)
+                .margin_top(top)
+                .close_button(false)
+                .child(view.clone())
         });
         cx.defer_in(w, move |_, w, cx| {
             query.update(cx, |field, cx| field.focus(w, cx))
@@ -244,6 +247,26 @@ impl Render for Commands {
         let rows = ((w.viewport_size().height - px(205.)) / row_height)
             .floor()
             .clamp(2., 8.);
+        let shortcut = |keys: &'static str, action: &'static str| {
+            row()
+                .gap(px(6.))
+                .child(
+                    typography(TypeRole::Footnote)
+                        .font_weight(FontWeight::MEDIUM)
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .bg(p.panel)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(keys),
+                )
+                .child(
+                    typography(TypeRole::Footnote)
+                        .text_color(p.muted)
+                        .child(action),
+                )
+        };
         let mut results = scroll("command-results")
             .flex_none()
             .max_h(row_height * rows)
@@ -313,9 +336,12 @@ impl Render for Commands {
             )
             .child(results)
             .child(
-                typography(TypeRole::Footnote)
-                    .text_color(p.muted)
-                    .child("↑ ↓  Select      Enter  Run      Esc  Close"),
+                row()
+                    .gap_4()
+                    .pl_1()
+                    .child(shortcut("↑ ↓", "Select"))
+                    .child(shortcut("Enter", "Run"))
+                    .child(shortcut("Esc", "Close")),
             )
     }
 }

@@ -28,7 +28,13 @@ impl Render for Desktop {
         let stage = page.page(column().flex_1().min_h_0().min_w_0().overflow_hidden());
         let compact = w.viewport_size().width < px(1090.);
         let assistant_on = self.assistant.read(cx).enabled();
-        if assistant_on {
+        let assistant = motion::selection(
+            "assistant-width",
+            usize::from(self.show_assistant && assistant_on),
+            w,
+            cx,
+        );
+        if assistant_on && self.show_assistant {
             let detail = self.page_detail(cx);
             self.assistant.update(cx, |view, _| view.set_detail(detail));
         }
@@ -75,10 +81,15 @@ impl Render for Desktop {
                                     .child(stage.child(content)),
                             ),
                     )
-                    .when(self.show_assistant && assistant_on, |ui| {
+                    .when(assistant.position > 0. && assistant_on, |ui| {
+                        // Only the viewport changes width. Keep the conversation at
+                        // its final line length so text doesn't rewrap on every frame.
+                        const WIDTH: f32 = 352.;
                         ui.child(
                             column()
-                                .w(px(352.))
+                                .w(px(WIDTH * assistant.position))
+                                .min_w_0()
+                                .overflow_hidden()
                                 .max_w_full()
                                 .h_full()
                                 .min_h_0()
@@ -86,10 +97,16 @@ impl Render for Desktop {
                                     ui.absolute().right_0().bottom_0().top_0().occlude()
                                 })
                                 .flex_shrink_0()
-                                .border_l_1()
-                                .border_color(p.border)
-                                .bg(p.tray)
-                                .child(self.assistant.clone()),
+                                .child(
+                                    column()
+                                        .w(px(WIDTH))
+                                        .h_full()
+                                        .min_h_0()
+                                        .border_l_1()
+                                        .border_color(p.border)
+                                        .bg(p.tray)
+                                        .child(self.assistant.clone()),
+                                ),
                         )
                     }),
             )

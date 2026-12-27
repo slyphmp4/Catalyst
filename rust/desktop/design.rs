@@ -329,6 +329,7 @@ pub fn status_pill(label: &str, cx: &App) -> Div {
     let p = Palette::of(cx);
     let (label, color) = match label {
         "Online" => ("Online", p.positive),
+        "Crashed" | "Failed" => (label, p.danger),
         "Starting" | "Stopping" | "Restarting" => (label, p.warning),
         _ => ("Offline", p.muted),
     };
