@@ -2,10 +2,7 @@
 //! short ease-out and the track crossfades with it, with no spring overshoot and no
 //! tinted press state.
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -60,35 +57,18 @@ impl Toggle {
     }
 }
 
-/// Where the thumb was heading and since when, kept across renders.
-struct Glide {
-    checked: bool,
-    since: Option<Instant>,
-}
-
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Palette::of(cx);
-        let state = window.use_keyed_state((self.id.clone(), "glide"), cx, |_, _| Glide {
-            checked: self.checked,
-            since: None,
-        });
-        let progress = state.update(cx, |glide, _| {
-            if glide.checked != self.checked {
-                glide.checked = self.checked;
-                glide.since = Some(Instant::now());
-            }
-            glide.since.map_or(1., |since| {
-                (since.elapsed().as_secs_f32() / DURATION.as_secs_f32()).min(1.)
-            })
-        });
-        if progress < 1. {
-            window.request_animation_frame();
-        }
-        // Ease out cubic: quick start, soft landing.
-        let eased = 1. - (1. - progress).powi(3);
-        let on = if self.checked { eased } else { 1. - eased };
-        let track = mix(p.track, p.accent, on);
+        let on = super::motion::glide(
+            (self.id.clone(), "toggle-glide"),
+            usize::from(self.checked),
+            DURATION,
+            window,
+            cx,
+        )
+        .position;
+        let track = super::motion::mix(p.track, p.accent, on);
         let travel = WIDTH - INSET * 2. - THUMB;
 
         let checked = self.checked;
@@ -133,16 +113,4 @@ impl RenderOnce for Toggle {
                     }]),
             )
     }
-}
-
-/// Blends two colors in RGB, so the track passes through a clean mid tone.
-fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
-    let (a, b) = (Rgba::from(from), Rgba::from(to));
-    let lerp = |x: f32, y: f32| x + (y - x) * amount;
-    Hsla::from(Rgba {
-        r: lerp(a.r, b.r),
-        g: lerp(a.g, b.g),
-        b: lerp(a.b, b.b),
-        a: lerp(a.a, b.a),
-    })
 }

@@ -165,8 +165,15 @@ impl Render for Catalog {
                 "Content is available for Paper, Purpur, Fabric, Cardboard, Velocity and Forge.",
             ));
         }
+        let detail = motion::selection(
+            "catalog-detail",
+            usize::from(self.active.is_some()),
+            window,
+            cx,
+        );
         if let Some(project) = &self.active {
-            return root
+            return detail
+                .panel(root)
                 .child(
                     row().child(
                         Button::new("modrinth-back")
@@ -196,41 +203,43 @@ impl Render for Catalog {
                 ));
         }
         let target = cx.weak_entity();
-        let root = root
-            .child(segmented(
-                "content-pages",
-                &["Explore", "Installed"],
-                usize::from(self.show_installed),
-                120.,
-                move |index, window, cx| {
-                    let _ = target.update(cx, |this, cx| {
-                        this.show_installed = index == 1;
-                        // Files may have been removed or restored since the last check.
-                        if this.show_installed {
-                            this.refresh_installs(window, cx);
-                        }
-                        cx.notify();
-                    });
-                },
-                window,
-                cx,
-            ))
+        let (tabs, frame) = segmented(
+            "content-pages",
+            &["Explore", "Installed"],
+            usize::from(self.show_installed),
+            120.,
+            move |index, window, cx| {
+                let _ = target.update(cx, |this, cx| {
+                    this.show_installed = index == 1;
+                    // Files may have been removed or restored since the last check.
+                    if this.show_installed {
+                        this.refresh_installs(window, cx);
+                    }
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        );
+        let root = detail
+            .panel(root)
+            .child(tabs)
             .children(self.feedback(cx))
             .when(self.installs_notice(), |el| {
                 el.child(self.installs_status(cx))
             });
         if self.show_installed {
-            root.child(faded(
+            root.child(frame.panel(faded(
                 scroll("modrinth-installed").child(self.installed_view(cx)),
                 &self.install_scroll,
                 cx,
-            ))
+            )))
         } else {
-            root.child(faded(
+            root.child(frame.panel(faded(
                 scroll("modrinth-browse").child(self.browse_view(cx)),
                 &self.browse_scroll,
                 cx,
-            ))
+            )))
         }
     }
 }

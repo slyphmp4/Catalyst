@@ -371,45 +371,53 @@ impl Render for Properties {
         if self.page != Page::Properties && !self.lists[self.page.index()].attempted {
             self.load_players(self.page, window, cx);
         }
-        column()
+        let target = cx.weak_entity();
+        let mut pane = div().w_full().child(match self.page {
+            Page::Properties => self.property_panel(cx),
+            page => self.player_panel(page, cx),
+        });
+        let mut root = column()
             .size_full()
             .min_h_0()
             .gap(px(Metrics::HEADER_GAP))
-            .when(self.proxy,|el|el.child(muted("velocity.toml · Stop the proxy to save changes. Routes are managed in Network.",cx)))
-            .when(!self.proxy,|el|el.child({
-                let target = cx.weak_entity();
-                segmented(
-                    "properties-pages",
-                    &["Properties", "Whitelist","Banlist"],
-                    Page::ALL
-                        .iter()
-                        .position(|page| *page == self.page)
-                        .unwrap_or(0),
-                    110.,
-                    move |index, _, cx| {
-                        let _ = target.update(cx, |this, cx| {
-                            this.page = Page::ALL[index];
-                            cx.notify();
-                        });
-                    },
-                    window,
+            .when(self.proxy, |el| {
+                el.child(muted(
+                    "velocity.toml · Stop the proxy to save changes. Routes are managed in Network.",
                     cx,
-                )
-            }))
-            .child(faded(
-                scroll(format!("properties-content-{}", self.page.title()))
-                    .pt(px(6.))
-                    .child(div().w_full().child(match self.page {
-                        Page::Properties => self.property_panel(cx),
-                        page => self.player_panel(page, cx),
-                    })),
-                &crate::desktop::design::scroll_handle(
-                    format!("properties-{}", self.page.title()),
-                    window,
-                    cx,
-                ),
+                ))
+            });
+        if !self.proxy {
+            let (tabs, frame) = segmented(
+                "properties-pages",
+                &["Properties", "Whitelist", "Banlist"],
+                Page::ALL
+                    .iter()
+                    .position(|page| *page == self.page)
+                    .unwrap_or(0),
+                110.,
+                move |index, _, cx| {
+                    let _ = target.update(cx, |this, cx| {
+                        this.page = Page::ALL[index];
+                        cx.notify();
+                    });
+                },
+                window,
                 cx,
-            ))
+            );
+            root = root.child(tabs);
+            pane = frame.panel(pane);
+        }
+        root.child(faded(
+            scroll(format!("properties-content-{}", self.page.title()))
+                .pt(px(6.))
+                .child(pane),
+            &crate::desktop::design::scroll_handle(
+                format!("properties-{}", self.page.title()),
+                window,
+                cx,
+            ),
+            cx,
+        ))
     }
 }
 

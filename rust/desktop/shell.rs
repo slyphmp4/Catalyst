@@ -10,6 +10,7 @@ use gpui_kit::{
 use super::{
     Desktop, Page, TABS, Tab, dashboard,
     design::{self, Metrics, Palette, TypeRole, column, row, text, typography},
+    motion,
 };
 
 impl Render for Desktop {
@@ -23,11 +24,8 @@ impl Render for Desktop {
             Page::Settings => self.preferences.clone().into_any_element(),
         };
         let notice = self.preferences.read(cx).update_notice(cx);
-        let stage = self.transition.style(
-            column().flex_1().min_h_0().min_w_0().overflow_hidden(),
-            w,
-            cx,
-        );
+        let page = motion::selection("main-page", self.page as usize, w, cx);
+        let stage = page.page(column().flex_1().min_h_0().min_w_0().overflow_hidden());
         let compact = w.viewport_size().width < px(1090.);
         let assistant_on = self.assistant.read(cx).enabled();
         if assistant_on {
@@ -95,7 +93,7 @@ impl Render for Desktop {
                         )
                     }),
             )
-            .child(self.dock(cx))
+            .child(self.dock(w, cx))
             .child(super::smooth::autoscroll::marker(p.tray, p.text))
             .when(self.closing, |tree| tree.child(self.closing_screen(cx)))
     }
@@ -123,10 +121,12 @@ impl Desktop {
         row()
             .h(px(if dashboard {
                 72.
+            } else if self.assistant.read(cx).enabled() {
+                56.
             } else if self.page == Page::Server {
                 20.
             } else {
-                60.
+                28.
             }))
             .pt(px(12.))
             .flex_shrink_0()
@@ -163,7 +163,15 @@ impl Desktop {
 
     /// The page switcher: a floating pill with an icon and a label per page, so the
     /// current page reads at a glance instead of relying on icon tint alone.
-    fn dock(&self, cx: &Context<Self>) -> Div {
+    fn dock(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        const SLOT: f32 = 108.;
+        const GAP: f32 = 4.;
+        let current = if self.page == Page::Server {
+            Page::Servers
+        } else {
+            self.page
+        };
+        let glide = motion::selection("page-dock", current as usize, window, cx);
         let p = Palette::of(cx);
         row()
             .justify_center()
@@ -173,12 +181,25 @@ impl Desktop {
             .flex_shrink_0()
             .child(
                 row()
-                    .gap(px(4.))
-                    .p(px(4.))
+                    .relative()
+                    .gap(px(GAP))
+                    .p(px(GAP))
                     .rounded_full()
                     .bg(p.panel)
                     .border_1()
                     .border_color(p.border)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(GAP))
+                            .left(px(GAP + (SLOT + GAP) * glide.position))
+                            .w(px(SLOT))
+                            .h(px(38.))
+                            .rounded_full()
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(p.border),
+                    )
                     .children(
                         [
                             (
@@ -212,30 +233,24 @@ impl Desktop {
                         ]
                         .into_iter()
                         .map(|(page, id, label, outline, filled)| {
-                            let active = page == self.page
-                                || (page == Page::Servers && self.page == Page::Server);
-                            let ink = if active { p.text } else { p.muted };
-                            // Custom fills so the selected pill keeps its fill on hover and
-                            // the others light up a little under the pointer.
+                            let active = page == current;
+                            let ink = motion::mix(p.muted, p.text, glide.emphasis(page as usize));
                             Button::new(id)
                                 .custom(
                                     ButtonCustomVariant::new(cx)
-                                        .color(if active {
-                                            p.control
-                                        } else {
-                                            p.panel.opacity(0.)
-                                        })
+                                        .color(transparent_black())
                                         .hover(if active {
-                                            p.control
+                                            transparent_black()
                                         } else {
-                                            p.control.opacity(0.55)
+                                            p.hover.opacity(0.55)
                                         })
-                                        .active(p.control)
+                                        .active(p.selected.opacity(0.6))
                                         .foreground(ink),
                                 )
                                 .compact()
                                 .h(px(38.))
-                                .px(px(16.))
+                                .w(px(SLOT))
+                                .px_0()
                                 .rounded_full()
                                 .accessibility_label(label)
                                 .aria_selected(active)
@@ -279,11 +294,26 @@ impl Desktop {
             )
     }
 
-    fn server_page(&self, window: &mut Window, cx: &Context<Self>) -> Div {
+    fn server_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(server) = &self.server else {
             return column().child("Server not found");
         };
         let p = Palette::of(cx);
+        let framework = text(server.overview.read(cx).record(), "framework").to_owned();
+        let visible = |(tab, _): &(Tab, &str)| match tab {
+            Tab::Network => framework == "Velocity",
+            Tab::Plugins => framework == "Cardboard",
+            Tab::Analytics => framework != "Velocity",
+            Tab::Content => framework != "Vanilla",
+            _ => true,
+        };
+        let tabs = TABS.into_iter().filter(visible);
+        let count = tabs.clone().count();
+        let current = tabs
+            .clone()
+            .position(|(tab, _)| tab == server.tab)
+            .unwrap_or(0);
+        let frame = motion::selection(("server-tabs", count), current, window, cx);
         let record = server.overview.read(cx).record();
         let pane = match server.tab {
             Tab::Overview => server.overview.clone().into_any_element(),
@@ -333,9 +363,11 @@ impl Desktop {
                             .gap(px(2.))
                             .child(
                                 row()
+                                    .min_w_0()
                                     .gap_2()
                                     .child(
                                         typography(TypeRole::Headline)
+                                            .min_w_0()
                                             .truncate()
                                             .child(text(record, "name").to_owned()),
                                     )
@@ -352,50 +384,51 @@ impl Desktop {
             )
             .child(
                 row()
+                    .relative()
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(p.border)
-                    .children(
-                        TABS.into_iter()
-                            .filter(|(tab, _)| match tab {
-                                Tab::Network => record["framework"] == "Velocity",
-                                Tab::Plugins => record["framework"] == "Cardboard",
-                                Tab::Analytics => record["framework"] != "Velocity",
-                                Tab::Content => record["framework"] != "Vanilla",
-                                _ => true,
-                            })
-                            .map(|(tab, label)| {
-                                let label = match (tab, text(record, "framework")) {
-                                    (Tab::Content, "Velocity") => "Plugins",
-                                    (Tab::Content, "Cardboard") => "Mods",
-                                    _ => label,
-                                };
-                                let selected = server.tab == tab;
-                                Button::new(("server-tab", tab as usize))
-                                    .ghost()
-                                    .label(label)
-                                    .aria_selected(selected)
-                                    .rounded_none()
-                                    .flex_1()
-                                    .h(px(Metrics::NAV_HEIGHT))
-                                    .text_size(px(15.))
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .color(p.background.opacity(0.))
-                                            .hover(p.background.opacity(0.))
-                                            .active(p.background.opacity(0.)),
-                                    )
-                                    .text_color(if selected { p.text } else { p.tertiary })
-                                    .border_b_2()
-                                    .border_color(if selected {
-                                        p.text
-                                    } else {
-                                        transparent_black()
-                                    })
-                                    .on_click(
-                                        cx.listener(move |this, _, w, cx| this.tab(tab, w, cx)),
-                                    )
-                            }),
+                    .children(tabs.enumerate().map(|(index, (tab, label))| {
+                        let label = match (tab, text(record, "framework")) {
+                            (Tab::Content, "Velocity") => "Plugins",
+                            (Tab::Content, "Cardboard") => "Mods",
+                            _ => label,
+                        };
+                        let selected = server.tab == tab;
+                        Button::new(("server-tab", tab as usize))
+                            .ghost()
+                            .label(label)
+                            .aria_selected(selected)
+                            .rounded(px(10.))
+                            .flex_1()
+                            .min_w_0()
+                            .px_0()
+                            .h(px(Metrics::NAV_HEIGHT))
+                            .text_size(px(15.))
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(transparent_black())
+                                    .hover(p.panel)
+                                    .active(p.hover)
+                                    .foreground(motion::mix(
+                                        p.muted,
+                                        p.text,
+                                        frame.emphasis(index),
+                                    )),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| this.tab(tab, w, cx)))
+                    }))
+                    // The marker follows only visible tabs. Fractional lengths keep
+                    // the centre aligned while resizing or opening the assistant.
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(-1.))
+                            .left(relative((frame.position + 0.27) / count as f32))
+                            .w(relative(0.46 / count as f32))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(p.accent),
                     ),
             )
             .child(
@@ -405,8 +438,8 @@ impl Desktop {
                     .min_w_0()
                     .overflow_hidden()
                     .child(
-                        self.server_transition
-                            .style(column().flex_1().min_h_0().min_w_0(), window, cx)
+                        frame
+                            .panel(column().flex_1().min_h_0().min_w_0())
                             .child(pane),
                     ),
             )

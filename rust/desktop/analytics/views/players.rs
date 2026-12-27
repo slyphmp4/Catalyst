@@ -11,7 +11,6 @@ impl Analytics {
                         .label("Back to Players")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.selected_player = None;
-                            this.pane_motion.to(-Metrics::TAB_TRAVEL);
                             cx.notify();
                         })),
                 ),
@@ -228,7 +227,6 @@ pub(super) fn player_row(
                 let _ = entity.update(cx, |this, cx| {
                     this.selected_player = Some(id.clone());
                     this.pane = Pane::Players;
-                    this.pane_motion.to(Metrics::TAB_TRAVEL);
                     this.player_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 });

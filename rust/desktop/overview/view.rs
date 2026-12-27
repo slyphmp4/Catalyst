@@ -159,7 +159,7 @@ fn ram(mb: u64) -> String {
 }
 
 impl Render for Overview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let online = text(&self.record, "status") == "Online";
         let proxy = self.record["framework"] == "Velocity";
@@ -235,6 +235,7 @@ impl Render for Overview {
                 p.muted,
             ),
         ];
+        let compact = window.viewport_size().height < px(640.);
         let tiles =
             row()
                 .gap_3()
@@ -247,7 +248,7 @@ impl Render for Overview {
                             .gap_1()
                             .px_4()
                             .py_3()
-                            .rounded(px(14.))
+                            .rounded(px(Metrics::CARD_RADIUS))
                             .bg(p.panel)
                             .child(
                                 typography(TypeRole::Footnote)
@@ -271,8 +272,8 @@ impl Render for Overview {
                 ));
         let console = column()
             .flex_1()
-            .min_h(px(190.))
-            .rounded(px(14.))
+            .min_h(px(if compact { 112. } else { 162. }))
+            .rounded(px(Metrics::CARD_RADIUS))
             .bg(p.panel)
             .overflow_hidden()
             .child(
@@ -349,8 +350,8 @@ impl Render for Overview {
         column()
             .size_full()
             .min_h_0()
-            .gap_4()
-            .pb_3()
+            .gap(px(if compact { 10. } else { Metrics::GRID_GUTTER }))
+            .pb(px(if compact { 4. } else { 12. }))
             .child(
                 row()
                     .justify_between()
@@ -394,6 +395,7 @@ fn address_chip(address: String, hidden: bool, configured: bool, p: Palette) -> 
         .h(px(Metrics::CONTROL_HEIGHT))
         .px_4()
         .bg(p.panel)
+        .min_w_0()
         .accessibility_label("Copy address")
         .tooltip(if configured {
             "Copy configured address. Port changes take effect after restart."
@@ -409,7 +411,13 @@ fn address_chip(address: String, hidden: bool, configured: bool, p: Palette) -> 
                         .size(px(15.))
                         .text_color(p.muted),
                 )
-                .child(typography(TypeRole::RowTitle).child(shown)),
+                .min_w_0()
+                .child(
+                    typography(TypeRole::RowTitle)
+                        .min_w_0()
+                        .truncate()
+                        .child(shown),
+                ),
         )
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
 }

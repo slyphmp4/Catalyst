@@ -18,7 +18,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::{
-    design::{Metrics, Palette, TypeRole, capsule, column, error, row, scroll, text, typography},
+    design::{Metrics, Palette, TypeRole, capsule, column, row, scroll, text, typography},
     run,
     segmented::segmented,
 };
@@ -41,12 +41,16 @@ impl Feedback {
     fn view(&self, cx: &gpui_kit::App) -> Option<Div> {
         match self {
             Self::None => None,
-            Self::Saved(message) => Some(
-                typography(TypeRole::Subhead)
-                    .text_color(Palette::of(cx).muted)
-                    .child(*message),
-            ),
-            Self::Error(message) => Some(error(message.clone(), cx)),
+            Self::Saved(message) => Some(super::design::notice(
+                *message,
+                Palette::of(cx).positive,
+                cx,
+            )),
+            Self::Error(message) => Some(super::design::notice(
+                message.clone(),
+                Palette::of(cx).danger,
+                cx,
+            )),
         }
     }
 }
@@ -293,33 +297,32 @@ impl Render for Admin {
             Page::Settings => self.settings_panel(window, cx),
             Page::Backups => self.backups_panel(window, cx),
         };
+        let target = cx.weak_entity();
+        let pages = [Page::Settings, Page::Backups];
+        let (tabs, frame) = segmented(
+            "admin-pages",
+            &["Settings", "Backups"],
+            pages
+                .iter()
+                .position(|page| *page == self.page)
+                .unwrap_or(0),
+            110.,
+            move |index, window, cx| {
+                let page = pages[index];
+                let _ = target.update(cx, |this, cx| this.set_page(page, window, cx));
+            },
+            window,
+            cx,
+        );
         column()
             .size_full()
             .min_h_0()
             .gap(px(Metrics::HEADER_GAP))
-            .child({
-                let target = cx.weak_entity();
-                let pages = [Page::Settings, Page::Backups];
-                segmented(
-                    "admin-pages",
-                    &["Settings", "Backups"],
-                    pages
-                        .iter()
-                        .position(|page| *page == self.page)
-                        .unwrap_or(0),
-                    110.,
-                    move |index, window, cx| {
-                        let page = pages[index];
-                        let _ = target.update(cx, |this, cx| this.set_page(page, window, cx));
-                    },
-                    window,
-                    cx,
-                )
-            })
+            .child(tabs)
             .child(super::design::faded(
                 scroll(format!("admin-content-{}", self.page.title()))
                     .pt(px(6.))
-                    .child(div().w_full().child(pane)),
+                    .child(frame.panel(div().w_full().child(pane))),
                 &super::design::scroll_handle(format!("admin-{}", self.page.title()), window, cx),
                 cx,
             ))

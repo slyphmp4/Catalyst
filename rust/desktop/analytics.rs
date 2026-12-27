@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use self::data::{Snapshot, parse_time};
 use super::{
     design::{Metrics, Palette, TypeRole, capsule, column, faded, row, scroll, text, typography},
-    motion::Transition,
     segmented::segmented,
     service::run_map,
 };
@@ -161,8 +160,6 @@ pub struct Analytics {
     last_request: Option<Instant>,
     wake: Option<Task<()>>,
     pane: Pane,
-    pane_motion: Transition,
-    memory_motion: Transition,
     memory_mb: bool,
     query: Entity<InputState>,
     sort_control: Entity<SelectState<Vec<PlayerSort>>>,
@@ -226,8 +223,6 @@ impl Analytics {
             last_request: None,
             wake: None,
             pane: Pane::default(),
-            pane_motion: Transition::default(),
-            memory_motion: Transition::default(),
             memory_mb: false,
             query,
             sort_control,
@@ -499,7 +494,7 @@ impl Render for Analytics {
             return page;
         };
         let target = cx.weak_entity();
-        let tabs = segmented(
+        let (tabs, frame) = segmented(
             "analytics-tabs",
             &Pane::ALL.map(Pane::title),
             self.pane as usize,
@@ -508,11 +503,6 @@ impl Render for Analytics {
                 let _ = target.update(cx, |this, cx| {
                     let current = this.pane as usize;
                     if index != current {
-                        this.pane_motion.to(if index > current {
-                            Metrics::TAB_TRAVEL
-                        } else {
-                            -Metrics::TAB_TRAVEL
-                        });
                         this.pane = Pane::ALL[index];
                         if this.pane != Pane::Players {
                             this.selected_player = None;
@@ -525,7 +515,13 @@ impl Render for Analytics {
             cx,
         );
         let pane = self.pane(snapshot, live, window, cx);
-        let pane = self.pane_motion.style(pane, window, cx);
+        let detail = super::motion::selection(
+            "player-detail",
+            usize::from(self.selected_player.is_some()),
+            window,
+            cx,
+        );
+        let pane = if frame.progress < 1. { frame } else { detail }.panel(pane);
         let handle = self.current_scroll().clone();
         page.child(tabs).child(faded(
             scroll("analytics-content")

@@ -1,6 +1,6 @@
 use super::super::search_field;
 use super::*;
-use crate::desktop::motion::label::MorphLabel;
+use crate::desktop::motion::{self, Frame, label::MorphLabel};
 
 fn message(text: impl Into<SharedString>, color: Hsla) -> Div {
     typography(TypeRole::Footnote)
@@ -69,11 +69,19 @@ impl Editor {
                                 .w_full()
                                 .justify_between()
                                 .gap_3()
-                                .child(typography(TypeRole::Label).child(match option {
-                                    "Cardboard" => "Cardboard  ·  Fabric + Plugins",
-                                    "Velocity" => "Velocity  ·  Proxy",
-                                    _ => option,
-                                }))
+                                .child(typography(TypeRole::RowTitle).child(option))
+                                .when(matches!(option, "Cardboard" | "Velocity"), |r| {
+                                    r.child(
+                                        typography(TypeRole::Subhead).text_color(p.muted).child(
+                                            if option == "Cardboard" {
+                                                "Fabric + Plugins"
+                                            } else {
+                                                "Proxy"
+                                            },
+                                        ),
+                                    )
+                                })
+                                .child(div().flex_1())
                                 .when(selected, |el| {
                                     el.child(Icon::new(IconName::Check).text_color(p.text))
                                 }),
@@ -316,7 +324,7 @@ impl Editor {
     }
 
     /// Step progress only; going back and cancelling live in the footer buttons.
-    fn step_nav(&self, create: &Create, p: Palette) -> Div {
+    fn step_nav(&self, create: &Create, p: Palette, frame: Frame) -> Div {
         row().child(
             row()
                 .id("fleet-step-progress")
@@ -328,12 +336,12 @@ impl Editor {
                 ))
                 .gap_1()
                 .children(Step::ALL.map(|step| {
-                    let active = step == create.step;
+                    let emphasis = frame.emphasis(step as usize);
                     div()
                         .h_1()
-                        .w(px(if active { 32. } else { 16. }))
+                        .w(px(16. + 16. * emphasis))
                         .rounded_full()
-                        .bg(if active { p.accent } else { p.track })
+                        .bg(motion::mix(p.track, p.accent, emphasis))
                 })),
         )
     }
@@ -492,29 +500,17 @@ impl Render for Editor {
         } else {
             0.
         };
-        let controls_inset = if step.is_some() {
-            Metrics::FOCUS_CONTROL_INSET - Metrics::TRAY_TEXT_INSET
+        let progress = if let Some(create) = &self.create {
+            let frame = motion::selection("fleet-step", create.step as usize, window, cx);
+            body = frame.panel(body);
+            Some(self.step_nav(create, p, frame).px(px(text_inset)))
         } else {
-            0.
-        };
-        let body = if let Some(step) = step {
-            body.with_animation(
-                ("fleet-step-content", step as usize),
-                Animation::new(Duration::from_millis(200)).with_easing(|t| t * (2. - t)),
-                |content, opacity| content.opacity(opacity),
-            )
-            .into_any_element()
-        } else {
-            body.into_any_element()
+            None
         };
         column()
             .min_h_0()
             .gap(px(Metrics::GRID_GUTTER))
-            .children(
-                self.create
-                    .as_ref()
-                    .map(|create| self.step_nav(create, p).px(px(controls_inset))),
-            )
+            .children(progress)
             .child(
                 scroll((
                     "fleet-editor-body",
@@ -527,7 +523,7 @@ impl Render for Editor {
             )
             .child(
                 row()
-                    .px(px(controls_inset))
+                    .px(px(text_inset))
                     .gap(px(Metrics::GRID_GUTTER))
                     .child(
                         capsule("fleet-editor-cancel")

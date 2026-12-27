@@ -30,6 +30,7 @@ try=[]
 [advanced]
 compression-level=-1
 TOML
+printf '%s\n' '{"theme":"light","hideAddresses":true}' > "$profile/desktop.json"
 target/debug/catalyst --data-dir "$profile" &
 pid=$!
 trap 'kill "$pid" || true' EXIT
@@ -57,10 +58,21 @@ xdotool type --delay 100 "open survival"
 sleep 1
 xdotool key Return
 capture_window cardboard
-click_at 310 100
+# Save the native indicator in motion for visual review. Sample only the
+# tab strip, and don't tie functional pass/fail to the runner's GPU speed.
+xdotool mousemove --window "$window" 310 100
+xdotool mousedown 1 mouseup 1
+for n in {0..7}; do
+  import -window "$window" -crop 960x52+105+76 +repage "$output/motion-$n.png"
+  sleep 0.02
+done
 capture_window mods
 click_at 448 100
 capture_window plugins
+click_at 575 100
+capture_window files
+click_at 857 100
+capture_window analytics
 click_at 998 100
 capture_window settings
 xdotool mousemove --window "$window" 501 536 click --repeat 6 --delay 100 5
@@ -90,6 +102,11 @@ grep -Eq '^server-port=25590' "$profile/servers/hub/server.properties"
 open_command "create new"
 capture_window create
 xdotool key Escape
+sleep 1
+open_command "servers"
+capture_window servers
+open_command "settings"
+capture_window preferences
 kill -0 "$pid"
 # Require a visible response, including navigation after the search closes.
 for state in palette cardboard mods plugins settings components velocity network properties create; do
@@ -97,3 +114,30 @@ for state in palette cardboard mods plugins settings components velocity network
   echo "$state changed $changed pixels"
   awk -v n="$changed" 'BEGIN {exit !(n+0>2000)}'
 done
+
+# Exercise a compact dark window with a name long enough to compete with
+# both the status in the header and the Start button on the dashboard.
+kill "$pid"
+wait "$pid" || true
+trap - EXIT
+printf '%s\n' '{"theme":"dark","hideAddresses":true}' > "$profile/desktop.json"
+jq '.[0].name = "Survival — Северный архипелаг / Карта для друзей, сезон 26.4"' "$profile/servers.json" > "$profile/test-servers.json"
+mv "$profile/test-servers.json" "$profile/servers.json"
+target/debug/catalyst --data-dir "$profile" &
+pid=$!
+trap 'kill "$pid" || true' EXIT
+window=$(timeout 50 xdotool search --sync --onlyvisible --name '^Catalyst$' | head -1)
+xdotool windowfocus --sync "$window"
+capture_window dark-home
+xdotool windowsize --sync "$window" 820 550
+capture_window compact-home
+test "$(identify -format '%wx%h' "$output/compact-home.png")" = 820x550
+open_command "open survival"
+capture_window compact-overview
+click_at 740 100
+capture_window compact-settings
+click_at 88 100
+click_at 430 100
+click_at 88 100
+capture_window compact-return
+kill -0 "$pid"

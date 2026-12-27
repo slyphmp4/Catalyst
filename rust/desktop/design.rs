@@ -28,12 +28,11 @@ impl Metrics {
     pub const TRAY_TEXT_INSET: f32 = 32.;
     pub const TRAY_ACTION_INSET: f32 = 24.;
     pub const AVATAR_SIZE: f32 = 36.;
-    pub const TAB_TRAVEL: f32 = 28.;
+    pub const CARD_RADIUS: f32 = 16.;
 }
 
 #[derive(Clone, Copy)]
 pub enum TypeRole {
-    Balance,
     Title,
     PageTitle,
     Stat,
@@ -49,7 +48,6 @@ pub enum TypeRole {
 impl TypeRole {
     pub fn style<E: Styled>(self, element: E) -> E {
         let (size, weight) = match self {
-            Self::Balance => (56., FontWeight::BOLD),
             Self::Title => (26., FontWeight::SEMIBOLD),
             Self::PageTitle => (24., FontWeight::SEMIBOLD),
             Self::Stat => (22., FontWeight::SEMIBOLD),
@@ -64,7 +62,7 @@ impl TypeRole {
         element
             .text_size(px(size))
             .font_weight(weight)
-            .line_height(relative(if size >= 40. { 1.09 } else { 1.25 }))
+            .line_height(relative(1.25))
     }
 }
 
@@ -86,6 +84,7 @@ pub fn capsule(id: impl Into<ElementId>) -> Button {
 pub struct Palette {
     pub background: Hsla,
     pub panel: Hsla,
+    pub raised: Hsla,
     pub inset: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
@@ -121,39 +120,39 @@ impl Palette {
     }
     fn new(dark: bool, contrast: bool) -> Self {
         let color = |light: u32, night: u32| Hsla::from(rgb(if dark { night } else { light }));
-        let raised = color(0xf6f6f8, 0x222226);
+        let panel = color(0xf4f4f7, 0x242429);
         Self {
             background: color(0xfdfdfd, 0x18181b),
-            panel: raised,
-            inset: raised,
-            // Hover and selection are neutral and clearly lighter than a panel, so they
-            // read on cards, menus and the page alike.
+            panel,
+            raised: color(0xffffff, 0x404048),
+            inset: panel,
+            // Neutral hover and pressed surfaces leave the accent for actions.
             hover: color(0xe9e9ee, 0x35353c),
             selected: color(0xe0e0e6, 0x3d3d45),
             border: if contrast {
-                color(0xd9d9d9, 0x55555b)
+                color(0xacadb7, 0x696976)
             } else {
-                color(0xf2f2f2, 0x2e2e33)
+                color(0xe4e4ea, 0x35353d)
             },
-            text: color(0x0c0c0c, 0xffffff),
+            text: color(0x19191f, 0xf6f6fa),
             muted: if contrast {
-                color(0x666666, 0xa3a3a3)
+                color(0x40404a, 0xdcdce4)
             } else {
-                color(0x8e8e8e, 0x8e8e95)
+                color(0x5d5e6a, 0xb9b9c5)
             },
             // Rosé, taken from the app icon.
-            accent: color(0xd9527a, 0xe8678e),
-            on_accent: rgb(if contrast { 0x0c0c0c } else { 0xffffff }).into(),
-            positive: color(0x00c946, 0x04c54c),
-            warning: color(0xf2b33d, 0xf5c664),
-            danger: color(0xf41c3c, 0xff3b50),
+            accent: color(0xbb345f, 0xff8cb0),
+            on_accent: color(0xffffff, 0x27131d),
+            positive: color(0x187346, 0x65d89c),
+            warning: color(0x875505, 0xf5c664),
+            danger: color(0xbd2542, 0xff8397),
             tray: color(0xfdfdfd, 0x232327),
-            control: color(0xf6f6f9, 0x3a3a40),
+            control: color(0xe8e8ef, 0x383841),
             secondary: color(0xebedf0, 0x313136),
             tertiary: if contrast {
-                color(0x6e6e6e, 0x9a9a9a)
+                color(0x494954, 0xcacada)
             } else {
-                color(0xa6a6a6, 0x707077)
+                color(0x686874, 0xaaaab7)
             },
             track: color(0xd7d7d7, 0x3c3c42),
             scrim: color(0, 0).opacity(if dark { 0.6 } else { 0.3 }),
@@ -177,7 +176,7 @@ pub fn set_theme(mode: &str, window: Option<&mut Window>, cx: &mut App) {
         theme.motion.duration_fast = Duration::from_millis(220);
         theme.motion.duration_normal = Duration::from_millis(250);
         theme.motion.duration_slow = Duration::from_millis(350);
-        theme.motion.distance_short = rems(1.75);
+        theme.motion.distance_short = rems(0.65);
         let c = &mut theme.colors;
         c.background = p.background;
         c.foreground = p.text;
@@ -192,8 +191,8 @@ pub fn set_theme(mode: &str, window: Option<&mut Window>, cx: &mut App) {
         c.primary_foreground = p.on_accent;
         c.button_primary = p.accent;
         c.button_primary_foreground = p.on_accent;
-        c.button_primary_hover = p.accent.opacity(0.90);
-        c.button_primary_active = p.accent.opacity(0.78);
+        c.button_primary_hover = super::motion::mix(p.accent, p.text, 0.10);
+        c.button_primary_active = super::motion::mix(p.accent, p.text, 0.20);
         c.button = p.secondary;
         c.button_foreground = p.text;
         c.button_hover = p.control;
@@ -203,11 +202,11 @@ pub fn set_theme(mode: &str, window: Option<&mut Window>, cx: &mut App) {
         c.button_secondary_hover = p.control;
         c.button_secondary_active = p.selected;
         c.button_danger = p.danger;
-        c.button_danger_foreground = white();
-        c.button_danger_hover = p.danger.opacity(0.90);
-        c.button_danger_active = p.danger.opacity(0.78);
+        c.button_danger_foreground = p.on_accent;
+        c.button_danger_hover = super::motion::mix(p.danger, p.text, 0.10);
+        c.button_danger_active = super::motion::mix(p.danger, p.text, 0.20);
         c.danger = p.danger;
-        c.danger_foreground = white();
+        c.danger_foreground = p.on_accent;
         c.popover = p.tray;
         c.popover_foreground = p.text;
         c.overlay = p.scrim;
@@ -236,6 +235,32 @@ pub fn error(message: impl Into<SharedString>, cx: &App) -> Div {
     typography(TypeRole::Subhead)
         .text_color(Palette::of(cx).danger)
         .child(message.into())
+}
+/// Short feedback within a form. Give wrapped text the remaining width and
+/// keep the leading dot on the first baseline.
+pub fn notice(message: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    row()
+        .items_start()
+        .gap(px(9.))
+        .px_3()
+        .py_2()
+        .rounded(px(11.))
+        .bg(color.opacity(0.08))
+        .child(
+            div()
+                .mt(px(6.))
+                .size(px(6.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color),
+        )
+        .child(
+            typography(TypeRole::Subhead)
+                .flex_1()
+                .min_w_0()
+                .text_color(Palette::of(cx).text)
+                .child(message.into()),
+        )
 }
 pub fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {
     column().id(id).flex_1().min_h_0().overflow_y_scroll()
@@ -299,21 +324,6 @@ pub fn size(bytes: u64) -> String {
     }
     unreachable!()
 }
-pub fn status(label: &str, cx: &App) -> Div {
-    let p = Palette::of(cx);
-    let (label, color) = match label {
-        "Online" => ("Online", p.positive),
-        "Starting" | "Stopping" | "Restarting" => (label, p.warning),
-        _ => ("Offline", p.muted),
-    };
-    TypeRole::Subhead
-        .style(row())
-        .gap_2()
-        .text_color(p.text)
-        .child(div().size(px(7.)).rounded_full().bg(color))
-        .child(label.to_owned())
-}
-
 /// Server status as a tinted pill: calmer than a loose dot and label next to a title.
 pub fn status_pill(label: &str, cx: &App) -> Div {
     let p = Palette::of(cx);
@@ -329,7 +339,8 @@ pub fn status_pill(label: &str, cx: &App) -> Div {
         .h(px(22.))
         .px(px(9.))
         .rounded_full()
-        .bg(p.control)
+        .flex_shrink_0()
+        .bg(color.opacity(0.10))
         .text_color(p.text)
         .child(div().size(px(6.)).rounded_full().bg(color))
         .child(label.to_owned())
@@ -496,4 +507,45 @@ pub fn server_icon(record: &Value, size: f32, _cx: &App) -> AnyElement {
         id
     };
     super::block_icon::block(key, size).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Hsla, Palette, Rgba};
+
+    fn luminance(color: Hsla) -> f32 {
+        let c = Rgba::from(color);
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    #[test]
+    fn small_text_and_primary_labels_stay_legible_in_both_themes() {
+        let check = |fg, bg| {
+            let (a, b) = (luminance(fg), luminance(bg));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{fg:?} on {bg:?} has contrast {ratio}");
+        };
+        for dark in [false, true] {
+            for contrast in [false, true] {
+                let p = Palette::new(dark, contrast);
+                for surface in [p.background, p.panel, p.tray] {
+                    for color in [
+                        p.text, p.muted, p.tertiary, p.positive, p.danger, p.warning, p.accent,
+                    ] {
+                        check(color, surface);
+                    }
+                }
+                check(p.on_accent, p.accent);
+                check(p.on_accent, p.danger);
+                check(p.text, p.raised);
+            }
+        }
+    }
 }

@@ -7,7 +7,6 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::Input,
     select::Select,
-    tab::{Tab, TabBar},
 };
 use gpui_kit::*;
 use serde_json::Value;
@@ -191,20 +190,21 @@ impl Analytics {
 
     fn performance(&self, snapshot: &Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let overview = &snapshot.overview;
-        let memory_tabs = TabBar::new("analytics-memory-unit")
-            .underline()
-            .small()
-            .selected_index(usize::from(self.memory_mb))
-            .child(Tab::new().label("Percent"))
-            .child(Tab::new().label("Megabytes"))
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
-                let memory_mb = *index == 1;
-                if this.memory_mb != memory_mb {
-                    this.memory_mb = memory_mb;
-                    this.memory_motion.to(0.);
+        let target = cx.weak_entity();
+        let (memory_tabs, frame) = super::segmented(
+            "analytics-memory-unit",
+            &["Percent", "Megabytes"],
+            usize::from(self.memory_mb),
+            100.,
+            move |index, _, cx| {
+                let _ = target.update(cx, |this, cx| {
+                    this.memory_mb = index == 1;
                     cx.notify();
-                }
-            }));
+                });
+            },
+            window,
+            cx,
+        );
         let memory = if self.memory_mb {
             charts::trend(
                 TrendKind::MemoryMb,
@@ -247,7 +247,7 @@ impl Analytics {
                             .child(section("Memory Units", cx))
                             .child(memory_tabs),
                     )
-                    .child(self.memory_motion.style(memory, window, cx)),
+                    .child(frame.panel(memory)),
             )
     }
 

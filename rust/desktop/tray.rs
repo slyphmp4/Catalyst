@@ -27,7 +27,7 @@ impl TrayExt for Window {
             let tray = dialog
                 .margin_top(viewport.height)
                 .width((viewport.width - px(Metrics::TRAY_OUTER_INSET * 2.)).min(px(480.)))
-                .entrance(DialogEntrance::Fade)
+                .entrance(DialogEntrance::FadeSlide)
                 .rounded(px(Metrics::TRAY_RADIUS))
                 .bg(p.tray)
                 .border_0()

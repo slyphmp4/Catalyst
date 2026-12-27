@@ -5,7 +5,7 @@ use gpui_kit::component::{
 };
 
 use super::*;
-use crate::desktop::design::{capsule, column, row, scroll, size, typography};
+use crate::desktop::design::{capsule, column, row, scroll, size, status_pill, typography};
 
 impl Fleet {
     fn server_row(&self, record: &Value, p: Palette, cx: &Context<Self>) -> Div {
@@ -26,11 +26,6 @@ impl Fleet {
             format!("{metadata}   ↗  {alias}")
         } else {
             metadata
-        };
-        let status_color = match status {
-            "Online" => p.positive,
-            "Starting" | "Stopping" | "Restarting" => p.warning,
-            _ => p.muted,
         };
         let open_id = id.clone();
         let start_id = id.clone();
@@ -80,20 +75,14 @@ impl Fleet {
                             .child(
                                 column()
                                     .items_center()
+                                    .w(px(116.))
+                                    .gap_1()
                                     .flex_shrink_0()
+                                    .child(status_pill(status, cx))
                                     .child(
-                                        row()
-                                            .gap_1()
-                                            .child(div().size_1p5().rounded_full().bg(status_color))
-                                            .child(
-                                                typography(TypeRole::RowTitle)
-                                                    .text_color(p.text)
-                                                    .child(status.to_owned()),
-                                            ),
-                                    )
-                                    .child(
-                                        typography(TypeRole::Subhead)
+                                        typography(TypeRole::Footnote)
                                             .text_color(p.muted)
+                                            .truncate()
                                             .child(format!("{players} players")),
                                     ),
                             ),
@@ -102,14 +91,14 @@ impl Fleet {
                         cx.emit(FleetEvent::Open(open_id.to_string()))
                     })),
             )
-            .child(div().w(px(60.)).flex_shrink_0().flex().justify_end().when(
+            .child(div().w(px(72.)).flex_shrink_0().flex().justify_end().when(
                 matches!(status, "Offline" | "Idle"),
                 |controls| {
                     controls.child(
-                        TypeRole::Label
-                            .style(capsule((ElementId::from("fleet-start"), id.clone())))
-                            .ghost()
-                            .px_2()
+                        capsule((ElementId::from("fleet-start"), id.clone()))
+                            .w_full()
+                            .h(px(34.))
+                            .px_0()
                             .label("Start")
                             .accessibility_label(format!("Start {name}"))
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -347,7 +336,7 @@ impl Render for Fleet {
                     .gap(px(Metrics::GRID_GUTTER))
                     .justify_between()
                     .flex_wrap()
-                    .child(typography(TypeRole::Title).child("Servers"))
+                    .child(typography(TypeRole::PageTitle).child("Servers"))
                     .child(
                         row()
                             .gap_2()

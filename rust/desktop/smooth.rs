@@ -5,19 +5,22 @@
 //! short run of pixel events, one per frame, easing out. Trackpads and touch already
 //! send pixel deltas and pass through untouched.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui_kit::*;
 
 /// How many lines one wheel notch scrolls; GPUI's own handler uses one line height per line.
 const LINE_SCALE: f32 = 1.0;
-/// Share of the remaining distance applied each frame. Higher feels snappier.
-const EASE: f32 = 0.22;
+/// Match the original wheel feel at 60 Hz. Integrate the remaining distance
+/// over time so a 144 Hz display doesn't make scrolling 2.4 times faster.
+fn wheel_fraction(seconds: f32) -> f32 {
+    1. - 0.78_f32.powf(60. * seconds)
+}
 
 #[derive(Default)]
 struct Glide {
     remaining: Point<Pixels>,
-    running: bool,
+    last_tick: Option<Instant>,
     /// Where the glide's events land: the pointer, moved into the page column.
     anchor: Point<Pixels>,
 }
@@ -101,8 +104,8 @@ pub fn layer(reduce_motion: bool) -> impl IntoElement {
                 }
                 state.remaining.x += line * lines.x;
                 state.remaining.y += line * lines.y;
-                if !state.running {
-                    state.running = true;
+                if state.last_tick.is_none() {
+                    state.last_tick = Some(Instant::now());
                     drop(state);
                     step(glide.clone(), event.modifiers, window);
                 }
@@ -115,28 +118,38 @@ pub fn layer(reduce_motion: bool) -> impl IntoElement {
 
 fn step(glide: Rc<RefCell<Glide>>, modifiers: Modifiers, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
-        let (delta, anchor) = {
+        let (delta, anchor, more) = {
             let mut state = glide.borrow_mut();
+            let now = Instant::now();
+            let Some(previous) = state.last_tick else {
+                return;
+            };
+            let fraction = wheel_fraction(now.duration_since(previous).as_secs_f32());
             let take = |left: Pixels| {
-                if left.abs() < px(1.) {
+                let delta = left * fraction;
+                if (left - delta).abs() < px(0.5) {
                     left
                 } else {
-                    left * EASE
+                    delta
                 }
             };
             let delta = point(take(state.remaining.x), take(state.remaining.y));
             state.remaining -= delta;
-            if delta.x == Pixels::ZERO && delta.y == Pixels::ZERO {
-                state.running = false;
-                return;
-            }
+            let more = state.remaining != Point::default();
+            state.last_tick = more.then_some(now);
             let anchor = if state.anchor == Point::default() {
                 window.mouse_position()
             } else {
                 state.anchor
             };
-            (delta, anchor)
+            (delta, anchor, more)
         };
+        if more {
+            step(glide, modifiers, window);
+        }
+        if delta == Point::default() {
+            return;
+        }
         window.dispatch_event(
             PlatformInput::Scroll(ScrollEvent {
                 position: anchor,
@@ -147,8 +160,23 @@ fn step(glide: Rc<RefCell<Glide>>, modifiers: Modifiers, window: &mut Window) {
             }),
             cx,
         );
-        step(glide, modifiers, window);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel_fraction;
+
+    #[test]
+    fn same_distance_after_a_sixth_of_a_second_at_different_refresh_rates() {
+        let expected = 0.78_f32.powi(10);
+        for hz in [30, 60, 90, 120, 144, 240] {
+            let remaining = (1. - wheel_fraction(1. / hz as f32)).powi(hz / 6);
+            assert!((remaining - expected).abs() < 0.00001);
+        }
+        assert_eq!(wheel_fraction(0.), 0.);
+        assert_eq!(wheel_fraction(10.), 1.);
+    }
 }
 
 /// Soft fades at the top and bottom edge of a scrolling page, shown only where content
@@ -191,14 +219,14 @@ pub fn edge_fades(handle: ScrollHandle, color: Hsla, size: f32) -> impl IntoElem
 /// pointer away from where you clicked to scroll that way, faster the further you go.
 /// Any click ends it; holding the wheel while moving ends it on release.
 pub mod autoscroll {
-    use std::cell::Cell;
+    use std::{cell::Cell, time::Instant};
 
     use gpui_kit::*;
 
     /// Distance from the anchor that still counts as standing still.
     const DEAD_ZONE: f32 = 10.;
-    /// Pixels scrolled per frame for each pixel beyond the dead zone.
-    const SPEED: f32 = 0.12;
+    /// Pixels per second for each pixel beyond the dead zone.
+    const SPEED: f32 = 7.2;
 
     #[derive(Clone, Copy, Default)]
     struct State {
@@ -207,6 +235,7 @@ pub mod autoscroll {
         /// Set once the pointer moved while the wheel was still held: release then stops.
         dragged: bool,
         held: bool,
+        last_tick: Option<Instant>,
     }
 
     thread_local! {
@@ -234,6 +263,7 @@ pub mod autoscroll {
                     anchor: event.position,
                     dragged: false,
                     held: true,
+                    last_tick: Some(Instant::now()),
                 });
                 frame(window);
             }
@@ -258,14 +288,19 @@ pub mod autoscroll {
             if !state.active {
                 return;
             }
+            let now = Instant::now();
+            let dt = state
+                .last_tick
+                .replace(now)
+                .map_or(0., |last| now.duration_since(last).as_secs_f32().min(0.05));
             let offset = window.mouse_position().y - state.anchor.y;
             let distance = f32::from(offset.abs());
             if state.held && distance > DEAD_ZONE * 2. {
                 state.dragged = true;
-                STATE.set(state);
             }
+            STATE.set(state);
             if distance > DEAD_ZONE {
-                let speed = (distance - DEAD_ZONE) * SPEED;
+                let speed = (distance - DEAD_ZONE) * SPEED * dt;
                 let delta = if offset > Pixels::ZERO { -speed } else { speed };
                 window.dispatch_event(
                     PlatformInput::Scroll(ScrollEvent {

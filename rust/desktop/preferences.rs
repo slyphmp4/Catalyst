@@ -16,7 +16,6 @@ use super::{
     design::{
         Metrics, Palette, TypeRole, column, error as failure, faded, row, scroll, typography,
     },
-    motion::Transition,
     run,
 };
 
@@ -57,7 +56,6 @@ pub struct Preferences {
     app: Arc<Backend>,
     owner: WeakEntity<Self>,
     category: Category,
-    tab_transition: Transition,
     theme: String,
     top: bool,
     hide_addresses: bool,
@@ -103,7 +101,6 @@ impl Preferences {
             app,
             owner: cx.weak_entity(),
             category: Category::Application,
-            tab_transition: Transition::default(),
             theme,
             top,
             hide_addresses,
@@ -128,12 +125,6 @@ impl Preferences {
 
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
         if self.category != category {
-            let forward = category as usize > self.category as usize;
-            self.tab_transition.to(if forward {
-                Metrics::TAB_TRAVEL
-            } else {
-                -Metrics::TAB_TRAVEL
-            });
             self.category = category;
             self.about.confirmed = false;
             cx.notify();
@@ -304,35 +295,36 @@ impl Render for Preferences {
             .iter()
             .position(|(category, ..)| *category == self.category)
             .unwrap_or(0);
+        let (tabs, frame) = super::segmented::segmented(
+            "settings-pages",
+            &labels,
+            selected,
+            118.,
+            move |index, window, cx| {
+                let _ = target.update(cx, |this, cx| {
+                    let category = Category::TABS[index].0;
+                    this.select_category(category, cx);
+                    if category == Category::Connectivity {
+                        this.ngrok
+                            .update(cx, |ngrok, cx| ngrok.ensure_loaded(window, cx));
+                    }
+                });
+            },
+            window,
+            cx,
+        );
         column()
             .size_full()
             .min_h_0()
             .gap(px(Metrics::GRID_GUTTER))
             .child(typography(TypeRole::PageTitle).child("Settings"))
-            .child(super::segmented::segmented(
-                "settings-pages",
-                &labels,
-                selected,
-                118.,
-                move |index, window, cx| {
-                    let _ = target.update(cx, |this, cx| {
-                        let category = Category::TABS[index].0;
-                        this.select_category(category, cx);
-                        if category == Category::Connectivity {
-                            this.ngrok
-                                .update(cx, |ngrok, cx| ngrok.ensure_loaded(window, cx));
-                        }
-                    });
-                },
-                window,
-                cx,
-            ))
+            .child(tabs)
             .child(
                 faded(
                     scroll("preferences-scroll")
                         .pt(px(6.))
                         .pb(px(Metrics::PAGE_INSET))
-                        .child(self.tab_transition.style(div().child(body), window, cx)),
+                        .child(frame.panel(div().child(body))),
                     &crate::desktop::design::scroll_handle("preferences", window, cx),
                     cx,
                 )

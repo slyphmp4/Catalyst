@@ -2,9 +2,6 @@ use super::{tray::TrayExt, *};
 
 impl Desktop {
     pub(super) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.transition.enter();
-        }
         self.page = page;
         // An old error must not follow the user around the app.
         self.closing_error = None;
@@ -164,7 +161,6 @@ impl Desktop {
             else {
                 return;
             };
-            self.server_transition = Default::default();
             self.server = Some(Server::new(&self.service, &record, w, cx));
         } else if replay.is_none()
             && self.page != Page::Server
@@ -202,12 +198,6 @@ impl Desktop {
         if server.admin.read(cx).mutating() && tab != Tab::Settings {
             return false;
         }
-        self.server_transition
-            .to(if (tab as usize) > (server.tab as usize) {
-                design::Metrics::TAB_TRAVEL
-            } else {
-                -design::Metrics::TAB_TRAVEL
-            });
         server.tab = tab;
         let record = server.overview.read(cx).record().clone();
         match tab {

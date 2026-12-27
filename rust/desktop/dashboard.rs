@@ -7,12 +7,11 @@ use serde_json::Value;
 
 use super::{
     Desktop, Page,
-    design::{self, Palette, TypeRole, capsule, column, row, text, typography},
+    design::{self, Metrics, Palette, TypeRole, capsule, column, row, text, typography},
     motion,
 };
 
-/// Home: how many servers run, a summary across them, every server as a card, and the
-/// ways to add another.
+/// Keep the summary, the server grid and both entry points in the same column.
 pub(super) fn view(
     this: &Desktop,
     window: &mut Window,
@@ -23,38 +22,13 @@ pub(super) fn view(
     let count = registry.records.len();
     let loading = registry.loading;
     let error = registry.error.clone();
-    let online = registry
-        .records
-        .iter()
-        .filter(|record| text(record, "status") == "Online")
-        .count();
-    let cards = registry
-        .records
-        .iter()
-        .enumerate()
-        .map(|(index, record)| {
-            motion::rise(
-                SharedString::from(format!("home-card-{}", text(record, "id"))),
-                index,
-                server_card(record, cx),
-            )
-        })
-        .collect::<Vec<_>>();
-    let hero = column()
-        .items_center()
-        .pt(px(18.))
-        .pb(px(28.))
-        .gap(px(6.))
-        .child(motion::count(online))
-        .child(
-            typography(TypeRole::Label)
-                .text_color(p.muted)
-                .child(if online == 1 {
-                    "Server online"
-                } else {
-                    "Servers online"
-                }),
-        );
+    let cards = registry.records.iter().enumerate().map(|(index, record)| {
+        motion::rise(
+            SharedString::from(format!("home-card-{}", text(record, "id"))),
+            index,
+            server_card(record, cx),
+        )
+    });
     let servers = if !loading && error.is_none() && count == 0 {
         column()
             .items_center()
@@ -101,7 +75,12 @@ pub(super) fn view(
             .gap_3()
             .child(section_title("Servers", p))
             .when(loading && count == 0, |el| {
-                el.child(div().h(px(96.)).rounded(px(18.)).bg(p.panel))
+                el.child(
+                    div()
+                        .h(px(96.))
+                        .rounded(px(Metrics::CARD_RADIUS))
+                        .bg(p.panel),
+                )
             })
             .child(div().grid().grid_cols(2).gap_3().children(cards))
     };
@@ -111,9 +90,9 @@ pub(super) fn view(
         design::scroll("family-home").child(
             column()
                 .w_full()
-                .gap(px(28.))
-                .pb(px(40.))
-                .child(hero)
+                .pt(px(12.))
+                .gap(px(24.))
+                .pb(px(Metrics::PAGE_INSET))
                 .when_some(error, |ui, e| {
                     ui.child(design::error(e, cx)).child(
                         Button::new("home-retry")
@@ -131,66 +110,65 @@ pub(super) fn view(
     )
 }
 
-/// Three figures across all servers, so the page answers "what's going on" at a glance.
+/// The animated count and total share a tile. Read each record only once and
+/// avoid allocating an extra list of online servers on every animation frame.
 fn summary(records: &[Value], cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
-    let online: Vec<&Value> = records
-        .iter()
-        .filter(|record| text(record, "status") == "Online")
-        .collect();
-    let players: u64 = online
-        .iter()
-        .filter_map(|record| {
-            text(record, "players")
-                .split('/')
-                .next()
-                .and_then(|count| count.trim().parse::<u64>().ok())
-        })
-        .sum();
-    let memory: u64 = online
-        .iter()
-        .filter_map(|record| record["ramMB"].as_u64())
-        .sum();
-    let tile = |label: &'static str, value: String, note: String| {
+    let mut online = 0;
+    let mut players = 0_u64;
+    let mut memory = 0_u64;
+    for record in records.iter().filter(|r| text(r, "status") == "Online") {
+        online += 1;
+        if let Some(n) = text(record, "players")
+            .split('/')
+            .next()
+            .and_then(|n| n.trim().parse::<u64>().ok())
+        {
+            players = players.saturating_add(n);
+        }
+        memory = memory.saturating_add(record["ramMB"].as_u64().unwrap_or_default());
+    }
+    let tile = |label: &'static str, value: AnyElement| {
         column()
             .flex_1()
             .min_w_0()
-            .gap(px(4.))
-            .p_4()
-            .rounded(px(18.))
+            .gap(px(6.))
+            .px_4()
+            .py_3()
+            .rounded(px(Metrics::CARD_RADIUS))
             .bg(p.panel)
             .child(
-                typography(TypeRole::Footnote)
+                typography(TypeRole::Subhead)
                     .text_color(p.muted)
                     .child(label),
             )
-            .child(typography(TypeRole::Headline).child(value))
-            .child(
-                typography(TypeRole::Footnote)
-                    .text_color(p.tertiary)
-                    .child(note),
-            )
+            .child(value)
     };
     row()
         .gap_3()
         .child(tile(
-            "Players",
-            players.to_string(),
-            if online.is_empty() {
-                "No server running".into()
-            } else {
-                "Online right now".into()
-            },
+            "Servers online",
+            row()
+                .gap_1()
+                .child(motion::count(online))
+                .child(
+                    typography(TypeRole::Stat)
+                        .text_color(p.muted)
+                        .child(format!("/ {}", records.len())),
+                )
+                .into_any_element(),
         ))
         .child(tile(
-            "Running",
-            format!("{} of {}", online.len(), records.len()),
-            "Servers".into(),
+            "Players online",
+            typography(TypeRole::Stat)
+                .child(players.to_string())
+                .into_any_element(),
         ))
         .child(tile(
-            "Memory",
-            design::size(memory.saturating_mul(1024 * 1024)),
-            "Reserved by running servers".into(),
+            "Reserved memory",
+            typography(TypeRole::Stat)
+                .child(design::size(memory.saturating_mul(1024 * 1024)))
+                .into_any_element(),
         ))
 }
 
@@ -209,17 +187,30 @@ fn quick_actions(cx: &Context<Desktop>) -> Div {
             .flex_1()
             .h_auto()
             .p_4()
-            .rounded(px(18.))
+            .rounded(px(Metrics::CARD_RADIUS))
             .child(
-                column()
+                row()
                     .w_full()
-                    .items_start()
-                    .gap(px(2.))
-                    .child(typography(TypeRole::RowTitle).child(title))
+                    .gap_2()
                     .child(
-                        typography(TypeRole::Footnote)
-                            .text_color(p.muted)
-                            .child(detail),
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .items_start()
+                            .gap(px(3.))
+                            .child(typography(TypeRole::RowTitle).child(title))
+                            .child(
+                                typography(TypeRole::Subhead)
+                                    .truncate()
+                                    .text_color(p.muted)
+                                    .child(detail),
+                            ),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/chevron-right.svg")
+                            .size(px(18.))
+                            .text_color(p.muted),
                     ),
             )
     };
@@ -249,9 +240,9 @@ fn quick_actions(cx: &Context<Desktop>) -> Div {
 }
 
 fn section_title(title: &'static str, p: Palette) -> Div {
-    typography(TypeRole::Footnote)
+    typography(TypeRole::Label)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.muted)
+        .text_color(p.text)
         .child(title)
 }
 
@@ -273,11 +264,11 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                 .custom(
                     ButtonCustomVariant::new(cx)
                         .color(p.panel)
-                        .hover(p.control)
+                        .hover(p.hover)
                         .active(p.secondary)
                         .foreground(p.text),
                 )
-                .rounded(px(18.))
+                .rounded(px(Metrics::CARD_RADIUS))
                 .w_full()
                 .h_auto()
                 .p_4()
@@ -291,6 +282,8 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                             row()
                                 .w_full()
                                 .gap_3()
+                                .min_w_0()
+                                .when(idle || online, |header| header.pr(px(84.)))
                                 .child(design::server_icon(record, 40., cx))
                                 .child(
                                     column()
@@ -299,11 +292,16 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                                         .items_start()
                                         .gap(px(2.))
                                         .child(
-                                            typography(TypeRole::RowTitle).truncate().child(name),
+                                            typography(TypeRole::RowTitle)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .max_w_full()
+                                                .truncate()
+                                                .child(name),
                                         )
                                         .child(
                                             typography(TypeRole::Footnote)
                                                 .text_color(p.muted)
+                                                .max_w_full()
                                                 .truncate()
                                                 .child(caption),
                                         ),
@@ -313,7 +311,7 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                             row()
                                 .w_full()
                                 .justify_between()
-                                .child(design::status(status, cx))
+                                .child(design::status_pill(status, cx))
                                 .children(players.map(|players| {
                                     typography(TypeRole::Footnote)
                                         .text_color(p.muted)
@@ -326,15 +324,16 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
         .child(
             div()
                 .absolute()
-                .top(px(16.))
+                .top(px(19.))
                 .right(px(16.))
                 .when(idle, |ui| {
                     ui.child(
                         Button::new(SharedString::from(format!("start-{process}")))
                             .primary()
                             .rounded_full()
-                            .h(px(30.))
-                            .px_3()
+                            .h(px(34.))
+                            .w(px(72.))
+                            .px_0()
                             .label("Start")
                             .on_click(cx.listener({
                                 let process = process.clone();
@@ -353,8 +352,9 @@ fn server_card(record: &Value, cx: &Context<Desktop>) -> Div {
                                     .foreground(p.text),
                             )
                             .rounded_full()
-                            .h(px(30.))
-                            .px_3()
+                            .h(px(34.))
+                            .w(px(72.))
+                            .px_0()
                             .label("Stop")
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 super::run(

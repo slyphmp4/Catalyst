@@ -1,5 +1,5 @@
 use super::{
-    design::{Palette, TypeRole, capsule, scroll, typography},
+    design::{Metrics, Palette, TypeRole, capsule, notice, scroll, typography},
     *,
 };
 use gpui_kit::{
@@ -125,7 +125,7 @@ impl Desktop {
                     .gap_3()
                     .px_3()
                     .py_2()
-                    .rounded(px(14.))
+                    .rounded(px(Metrics::CARD_RADIUS))
                     .bg(p.inset)
                     .child(
                         typography(TypeRole::RowTitle)
@@ -143,12 +143,8 @@ impl Desktop {
             );
         if let Some(result) = &server.network_result {
             list = list.child(match result {
-                Ok(msg) => typography(TypeRole::Subhead)
-                    .text_color(p.positive)
-                    .child(msg.clone()),
-                Err(e) => typography(TypeRole::Subhead)
-                    .text_color(p.danger)
-                    .child(e.clone()),
+                Ok(msg) => notice(msg.clone(), p.positive, cx),
+                Err(e) => notice(e.clone(), p.danger, cx),
             });
         }
         if rows.is_empty() {
@@ -196,7 +192,8 @@ impl Desktop {
             let button = |action: &'static str, label: &'static str| {
                 let target = text(s, "id").to_owned();
                 capsule((action, i))
-                    .ghost()
+                    .min_w(px(84.))
+                    .flex_shrink_0()
                     .label(label)
                     .disabled(disabled || !offline || !supported)
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -207,7 +204,7 @@ impl Desktop {
                 row()
                     .gap_3()
                     .p_3()
-                    .rounded(px(14.))
+                    .rounded(px(Metrics::CARD_RADIUS))
                     .bg(p.inset)
                     .child(
                         column()
@@ -231,7 +228,13 @@ impl Desktop {
                                     .child(info),
                             ),
                     )
-                    .child(design::status_pill(text(s, "status"), cx))
+                    .child(
+                        row()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .child(design::status_pill(text(s, "status"), cx)),
+                    )
                     .when(linked && link["primary"] != true, |r| {
                         r.child(button("primary", "Make primary"))
                     })
