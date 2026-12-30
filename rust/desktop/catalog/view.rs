@@ -1,17 +1,47 @@
 use super::*;
 
 impl Catalog {
+    fn heading(&self, navigation: Div, cx: &Context<Self>) -> Div {
+        let p = Palette::of(cx);
+        row()
+            .justify_between()
+            .gap_3()
+            .flex_shrink_0()
+            .child(navigation)
+            .when(self.running, |bar| {
+                let target = if self
+                    .server
+                    .as_ref()
+                    .is_some_and(|server| server.loader == "velocity")
+                {
+                    "proxy"
+                } else {
+                    "server"
+                };
+                bar.child(
+                    row()
+                        .gap_2()
+                        .child(crate::desktop::design::glyph(
+                            "icons/lock-keyhole.svg",
+                            p.muted,
+                            15.,
+                        ))
+                        .child(
+                            typography(TypeRole::Footnote)
+                                .text_color(p.muted)
+                                .child(format!(
+                                    "Stop the {target} to change {}.",
+                                    self.content_name()
+                                )),
+                        ),
+                )
+            })
+    }
+
     pub(super) fn installs_status(&self, cx: &Context<Self>) -> Div {
         let p = Palette::of(cx);
         column()
             .gap_2()
-            .when(self.running, |el| {
-                el.child(
-                    typography(TypeRole::Footnote)
-                        .text_color(p.muted)
-                        .child("Stop the server to install, update or remove content."),
-                )
-            })
             .when(self.checking_installs && self.installs.is_none(), |el| {
                 el.child(
                     typography(TypeRole::Subhead)
@@ -84,6 +114,7 @@ impl Catalog {
             .label("Install")
             .accessibility_label(format!("Install {}", project.title))
             .disabled(!self.can_change())
+            .when(!self.can_change(), |el| el.bg(p.panel).text_color(p.muted))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_installer(project.clone(), window, cx)
             }))
@@ -147,11 +178,13 @@ impl Catalog {
                 .child(
                     row()
                         .absolute()
+                        .block_mouse_except_scroll()
                         .right(px(10.))
                         .top_0()
                         .bottom_0()
                         .child(trailing),
                 ),
+            cx,
         )
     }
 }
@@ -175,20 +208,23 @@ impl Render for Catalog {
             return detail
                 .panel(root)
                 .child(
-                    row().child(
-                        Button::new("modrinth-back")
-                            .icon(IconName::ChevronLeft)
-                            .label(if self.show_installed {
-                                "Installed"
-                            } else {
-                                "Explore"
-                            })
-                            .ghost()
-                            .rounded_full()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active = None;
-                                cx.notify();
-                            })),
+                    self.heading(
+                        row().child(
+                            Button::new("modrinth-back")
+                                .icon(IconName::ChevronLeft)
+                                .label(if self.show_installed {
+                                    "Installed"
+                                } else {
+                                    "Explore"
+                                })
+                                .ghost()
+                                .rounded_full()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active = None;
+                                    cx.notify();
+                                })),
+                        ),
+                        cx,
                     ),
                 )
                 .children(self.feedback(cx))
@@ -223,7 +259,7 @@ impl Render for Catalog {
         );
         let root = detail
             .panel(root)
-            .child(tabs)
+            .child(self.heading(tabs, cx))
             .children(self.feedback(cx))
             .when(self.installs_notice(), |el| {
                 el.child(self.installs_status(cx))

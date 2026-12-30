@@ -1,5 +1,6 @@
 use super::super::search_field;
 use super::*;
+use crate::desktop::design::action_enabled;
 use crate::desktop::motion::{self, Frame, label::MorphLabel};
 
 fn message(text: impl Into<SharedString>, color: Hsla) -> Div {
@@ -48,47 +49,44 @@ impl Editor {
     }
 
     fn software_choices(&self, create: &Create, p: Palette, cx: &Context<Self>) -> Div {
-        // Forge can't be set up automatically yet, so it isn't offered here.
-        column().gap_1().children(
-            SOFTWARE
-                .into_iter()
-                .filter(|o| *o != "Forge")
-                .map(|option| {
-                    let selected = option == create.software;
-                    Button::new(option)
-                        .ghost()
-                        .rounded(px(Metrics::FIELD_RADIUS))
-                        .h(px(Metrics::CONTROL_HEIGHT))
-                        .aria_selected(selected)
-                        .accessibility_label(option)
-                        .when(selected, |el| {
-                            el.bg(p.inset).track_focus(&create.software_focus)
-                        })
+        column().gap_1().children(SOFTWARE.map(|(option, detail)| {
+            let selected = option == create.software;
+            Button::new(option)
+                .ghost()
+                .rounded(px(11.))
+                .h(px(42.))
+                .w_full()
+                .px_3()
+                .aria_selected(selected)
+                .accessibility_label(format!("{option}, {detail}"))
+                .when(selected, |el| {
+                    el.bg(p.accent.opacity(0.10))
+                        .track_focus(&create.software_focus)
+                })
+                .child(
+                    row()
+                        .w_full()
+                        .gap_3()
                         .child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .gap_3()
-                                .child(typography(TypeRole::RowTitle).child(option))
-                                .when(matches!(option, "Cardboard" | "Velocity"), |r| {
-                                    r.child(
-                                        typography(TypeRole::Subhead).text_color(p.muted).child(
-                                            if option == "Cardboard" {
-                                                "Fabric + Plugins"
-                                            } else {
-                                                "Proxy"
-                                            },
-                                        ),
-                                    )
-                                })
-                                .child(div().flex_1())
-                                .when(selected, |el| {
-                                    el.child(Icon::new(IconName::Check).text_color(p.text))
-                                }),
+                            typography(TypeRole::RowTitle)
+                                .w(px(90.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(option),
                         )
-                        .on_click(cx.listener(move |this, _, w, cx| this.software(option, w, cx)))
-                }),
-        )
+                        .child(
+                            typography(TypeRole::Subhead)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.muted)
+                                .child(detail),
+                        )
+                        .when(selected, |el| {
+                            el.child(Icon::new(IconName::Check).text_color(p.accent))
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, w, cx| this.software(option, w, cx)))
+        }))
     }
 
     /// The version step is a pick list: the newest release is preselected and the filter
@@ -146,12 +144,22 @@ impl Editor {
                     .enumerate()
                     .filter(|(_, version)| version.contains(query.trim()))
                     .peekable();
-                let list = if choices.peek().is_none() {
-                    column().child(message("No matching versions.", p.muted))
-                } else {
-                    column()
-                        .gap(px(2.))
-                        .children(choices.map(|(index, version)| {
+                let list = scroll("fleet-version-list")
+                    .track_scroll(&create.versions_scroll)
+                    .gap(px(2.))
+                    .flex_none()
+                    .h(px(if create.software == "Velocity" {
+                        202.
+                    } else {
+                        242.
+                    }));
+                let list =
+                    if choices.peek().is_none() {
+                        list.child(column().items_center().justify_center().size_full().child(
+                            message("No matching versions. Try a shorter search.", p.muted),
+                        ))
+                    } else {
+                        list.children(choices.map(|(index, version)| {
                             let selected = version.as_str() == current.trim();
                             let version = version.clone();
                             Button::new(("fleet-version", index))
@@ -159,8 +167,10 @@ impl Editor {
                                 .rounded(px(10.))
                                 .h(px(38.))
                                 .w_full()
+                                .flex_shrink_0()
                                 .aria_selected(selected)
-                                .when(selected, |el| el.bg(p.inset))
+                                .accessibility_label(version.clone())
+                                .when(selected, |el| el.bg(p.accent.opacity(0.10)))
                                 .child(
                                     row()
                                         .w_full()
@@ -176,25 +186,19 @@ impl Editor {
                                 )
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     if let Some(create) = &mut this.create {
-                                        create.loader = "stable".into();
-                                        create.loaders.clear();
-                                        create.proxies.clear();
-                                        create.version.update(cx, |state, cx| {
-                                            state.set_value(version.as_str(), w, cx)
-                                        });
+                                        create.select(&version, w, cx);
                                     }
                                     this.invalid = None;
                                     cx.notify();
                                 }))
                         }))
-                };
-                body.child(search_field(&create.query, "Filter versions", p))
-                    .child(
-                        scroll("fleet-version-list")
-                            .flex_none()
-                            .h(px(260.))
-                            .child(list),
-                    )
+                    };
+                body.child(
+                    search_field(&create.query, "Filter versions", p)
+                        .bg(p.background)
+                        .border_color(p.border),
+                )
+                .child(list)
             }
         }
     }
@@ -208,7 +212,7 @@ impl Editor {
                     row().child(
                         capsule("fleet-memory-retry")
                             .ghost()
-                            .label("Retry Memory Check")
+                            .label("Retry memory check")
                             .on_click(cx.listener(|this, _, w, cx| this.load_memory(w, cx))),
                     ),
                 );
@@ -226,15 +230,20 @@ impl Editor {
                                 self.busy,
                                 p,
                             )))
-                            .child(message(format!("Up to {max} MB"), p.muted)),
-                    )
-                    .when(self.invalid == Some(Field::Memory), |el| {
-                        el.children(
-                            self.heap(cx)
-                                .err()
-                                .map(|problem| message(problem, p.danger)),
-                        )
-                    });
+                            .child(match self.heap(cx) {
+                                Ok(value) => message(
+                                    format!(
+                                        "{} · Up to {max} MB",
+                                        crate::desktop::design::ram(value)
+                                    ),
+                                    p.muted,
+                                ),
+                                Err(_) => message(
+                                    format!("Enter a whole number from 512 to {max} MB."),
+                                    p.danger,
+                                ),
+                            }),
+                    );
             }
         }
         column()
@@ -293,6 +302,7 @@ impl Editor {
                             .on_change(cx.listener(|this, checked, _, cx| {
                                 if let Some(create) = &mut this.create {
                                     create.eula = *checked;
+                                    this.invalid = None;
                                 }
                                 cx.notify();
                             })),
@@ -307,6 +317,7 @@ impl Editor {
                             .on_click(|_, _, cx| cx.open_url("https://www.minecraft.net/eula")),
                     ),
             ))
+            .when(self.invalid == Some(Field::Eula), |el| el.child(message("Accept the Minecraft EULA to create this server.", p.danger)))
             .when(matches!(create.software, "Paper" | "Purpur"|"Cardboard"), |el| {
                 el.child(
                     Checkbox::new("fleet-enable-analytics")
@@ -324,57 +335,48 @@ impl Editor {
     }
 
     /// Step progress only; going back and cancelling live in the footer buttons.
-    fn step_nav(&self, create: &Create, p: Palette, frame: Frame) -> Div {
-        row().child(
-            row()
-                .id("fleet-step-progress")
-                .role(Role::Group)
-                .aria_label(format!(
-                    "Step {} of {}",
-                    create.step as usize + 1,
-                    Step::ALL.len()
-                ))
-                .gap_1()
-                .children(Step::ALL.map(|step| {
-                    let emphasis = frame.emphasis(step as usize);
-                    div()
-                        .h_1()
-                        .w(px(16. + 16. * emphasis))
-                        .rounded_full()
-                        .bg(motion::mix(p.track, p.accent, emphasis))
-                })),
-        )
+    fn step_nav(&self, create: &Create, p: Palette, frame: Frame, cx: &Context<Self>) -> Div {
+        let step = format!("Step {} of {}", create.step as usize + 1, Step::ALL.len());
+        let context = match create.step {
+            Step::Software => "Create server".to_owned(),
+            Step::Version => create.software.to_owned(),
+            Step::Setup => format!(
+                "{} · {}",
+                create.software,
+                create.version.read(cx).value().trim()
+            ),
+        };
+        row()
+            .gap_3()
+            .child(
+                row()
+                    .id("fleet-step-progress")
+                    .role(Role::Group)
+                    .aria_label(step.clone())
+                    .gap_1()
+                    .children(Step::ALL.map(|step| {
+                        let emphasis = frame.emphasis(step as usize);
+                        div()
+                            .h_1()
+                            .w(px(16. + 16. * emphasis))
+                            .rounded_full()
+                            .bg(motion::mix(p.track, p.accent, emphasis))
+                    })),
+            )
+            .child(message(step, p.muted))
+            .child(div().flex_1())
+            .child(message(context, p.muted).max_w(px(216.)).truncate())
     }
 
     fn create_step(&self, create: &Create, p: Palette, cx: &Context<Self>) -> Div {
-        let helper = (create.step == Step::Setup).then(|| {
-            format!(
-                "{} {}",
-                create.software,
-                create.version.read(cx).value().trim()
-            )
-        });
         let body = match create.step {
             Step::Software => self.software_choices(create, p, cx),
             Step::Version => self.version_field(create, p, cx),
             Step::Setup => self.resources(create, p, cx),
         };
         column()
-            .gap(px(Metrics::GRID_GUTTER))
-            .child(
-                column()
-                    .gap_1()
-                    .child(typography(TypeRole::Title).child(
-                        if create.step == Step::Version && create.software == "Velocity" {
-                            "Velocity Version"
-                        } else {
-                            create.step.title()
-                        },
-                    ))
-                    .children(
-                        helper.map(|h| typography(TypeRole::Subhead).text_color(p.muted).child(h)),
-                    ),
-            )
+            .gap_3()
+            .child(typography(TypeRole::Title).child(create.step.title()))
             .child(body)
     }
 
@@ -422,7 +424,7 @@ impl Render for Editor {
                 .child(
                     column()
                         .gap_1()
-                        .child(typography(TypeRole::Label).child("Selected Archive"))
+                        .child(typography(TypeRole::Label).child("Selected archive"))
                         .child(
                             typography(TypeRole::Subhead)
                                 .text_color(p.muted)
@@ -459,7 +461,7 @@ impl Render for Editor {
                     && self
                         .create
                         .as_ref()
-                        .is_some_and(|c| c.eula || c.software == "Velocity")
+                        .is_some_and(|c| eula_ready(c.software, c.eula))
             }
             None => matches!(self.operation, Operation::Delete(..)) || self.name(cx).is_ok(),
         };
@@ -484,15 +486,9 @@ impl Render for Editor {
             })
             .when(step.is_none(), |button| button.label(commit))
             .loading(self.busy)
-            .disabled(!ready)
             .when(destructive, ButtonVariants::danger)
-            .when(!destructive, ButtonVariants::primary)
-            .when(!ready, |button| {
-                button
-                    .bg(p.accent.opacity(0.3))
-                    .border_color(transparent_black())
-                    .text_color(p.on_accent)
-            })
+            .when(!destructive, ButtonVariants::primary);
+        let action = action_enabled(action, ready && !self.busy, p)
             .on_click(cx.listener(|this, _, w, cx| this.primary(w, cx)));
         // Body, progress and buttons share one inset so their left edges line up.
         let text_inset = if step.is_some() {
@@ -503,13 +499,42 @@ impl Render for Editor {
         let progress = if let Some(create) = &self.create {
             let frame = motion::selection("fleet-step", create.step as usize, window, cx);
             body = frame.panel(body);
-            Some(self.step_nav(create, p, frame).px(px(text_inset)))
+            Some(self.step_nav(create, p, frame, cx).px(px(text_inset)))
         } else {
             None
         };
         column()
             .min_h_0()
             .gap(px(Metrics::GRID_GUTTER))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if this.busy || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    this.leading(w, cx);
+                    cx.stop_propagation();
+                } else if let Some(create) = &this.create
+                    && create.step == Step::Software
+                    && create.software_focus.is_focused(w)
+                {
+                    let current = SOFTWARE
+                        .iter()
+                        .position(|(name, _)| *name == create.software)
+                        .unwrap_or_default();
+                    match key {
+                        "up" => this.software(
+                            SOFTWARE[(current + SOFTWARE.len() - 1) % SOFTWARE.len()].0,
+                            w,
+                            cx,
+                        ),
+                        "down" => this.software(SOFTWARE[(current + 1) % SOFTWARE.len()].0, w, cx),
+                        "enter" => this.primary(w, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .children(progress)
             .child(
                 scroll((
@@ -517,7 +542,7 @@ impl Render for Editor {
                     step.map_or(0, |step| step as usize + 1),
                 ))
                 .flex_none()
-                .max_h(window.viewport_size().height * if step.is_some() { 0.53 } else { 0.60 })
+                .max_h((window.viewport_size().height - px(180.)).min(px(480.)))
                 .px(px(text_inset))
                 .child(body),
             )

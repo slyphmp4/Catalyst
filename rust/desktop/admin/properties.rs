@@ -24,6 +24,14 @@ use crate::desktop::{
     segmented::segmented,
 };
 
+fn secret_key(key: &str) -> bool {
+    key.split(['.', '-', '_']).any(|segment| {
+        ["password", "secret", "token"]
+            .iter()
+            .any(|name| segment.eq_ignore_ascii_case(name))
+    }) && !key.ends_with("-file")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
     World,
@@ -242,6 +250,7 @@ pub struct Properties {
     proxy: bool,
     page: Page,
     search: Entity<InputState>,
+    scroll: ScrollHandle,
     rows: Option<Vec<Property>>,
     lists: [Players; 2],
     loading: bool,
@@ -256,8 +265,14 @@ pub struct Properties {
 
 impl Properties {
     pub fn new(app: Arc<App>, server: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search properties…"));
+        cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.scroll.set_offset(Point::default());
+                cx.notify();
+            }
+        })
+        .detach();
         let lists = [Page::Whitelist, Page::Banlist].map(|page| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Player name"));
             cx.subscribe_in(
@@ -291,6 +306,7 @@ impl Properties {
             proxy: server["framework"] == "Velocity",
             page: Page::Properties,
             search,
+            scroll: ScrollHandle::new(),
             rows: None,
             lists,
             loading: false,
@@ -379,17 +395,18 @@ impl Render for Properties {
         let mut root = column()
             .size_full()
             .min_h_0()
-            .gap(px(Metrics::HEADER_GAP))
+            .gap(px(Metrics::TITLE_GAP))
             .when(self.proxy, |el| {
                 el.child(muted(
                     "velocity.toml · Stop the proxy to save changes. Routes are managed in Network.",
                     cx,
                 ))
             });
+        let mut toolbar = row().gap_3().flex_shrink_0();
         if !self.proxy {
             let (tabs, frame) = segmented(
                 "properties-pages",
-                &["Properties", "Whitelist", "Banlist"],
+                &["Configuration", "Whitelist", "Bans"],
                 Page::ALL
                     .iter()
                     .position(|page| *page == self.page)
@@ -398,26 +415,38 @@ impl Render for Properties {
                 move |index, _, cx| {
                     let _ = target.update(cx, |this, cx| {
                         this.page = Page::ALL[index];
+                        this.scroll.set_offset(Point::default());
                         cx.notify();
                     });
                 },
                 window,
                 cx,
             );
-            root = root.child(tabs);
+            toolbar = toolbar.child(tabs);
             pane = frame.panel(pane);
         }
+        if self.page == Page::Properties {
+            toolbar = toolbar.child(self.property_search(cx));
+        }
+        root = root.child(toolbar);
         root.child(faded(
             scroll(format!("properties-content-{}", self.page.title()))
                 .pt(px(6.))
                 .child(pane),
-            &crate::desktop::design::scroll_handle(
-                format!("properties-{}", self.page.title()),
-                window,
-                cx,
-            ),
+            &self.scroll,
             cx,
         ))
+        .when(self.page == Page::Properties, |ui| {
+            ui.children(self.feedback.view(cx).map(|notice| {
+                scroll("properties-feedback")
+                    .flex_none()
+                    .max_h(px(72.))
+                    .child(notice)
+            }))
+            .when(self.properties_dirty(cx), |ui| {
+                ui.child(self.property_actions(cx))
+            })
+        })
     }
 }
 
@@ -495,6 +524,26 @@ fn merge(lines: Vec<Line>, drafts: Vec<Draft>) -> (Vec<(Line, Option<String>)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn masks_secret_properties_but_not_ordinary_configuration() {
+        for key in [
+            "rcon.password",
+            "management-server-secret",
+            "api_TOKEN",
+            "tls-keystore-password",
+        ] {
+            assert!(secret_key(key));
+        }
+        for key in [
+            "rcon.port",
+            "online-mode",
+            "forwarding-secret-file",
+            "server-port",
+        ] {
+            assert!(!secret_key(key));
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn refresh_preserves_comments_and_merges_the_edited_duplicate_only() {

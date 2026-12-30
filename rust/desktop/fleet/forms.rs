@@ -26,13 +26,13 @@ use super::super::{
     run,
 };
 
-const SOFTWARE: [&str; 6] = [
-    "Paper",
-    "Purpur",
-    "Fabric",
-    "Cardboard",
-    "Velocity",
-    "Vanilla",
+const SOFTWARE: [(&str, &str); 6] = [
+    ("Paper", "Optimized server with plugins"),
+    ("Purpur", "Paper with extra gameplay settings"),
+    ("Fabric", "Lightweight mod loader"),
+    ("Cardboard", "Fabric mods and Bukkit plugins"),
+    ("Velocity", "Proxy for connecting multiple servers"),
+    ("Vanilla", "Original Minecraft server"),
 ];
 
 pub(super) enum Operation {
@@ -45,17 +45,17 @@ pub(super) enum Operation {
 impl Operation {
     fn title(&self) -> &'static str {
         match self {
-            Self::Create(_) => "Create Server",
-            Self::Import(_) => "Import Server",
-            Self::Rename(..) => "Rename Server",
-            Self::Delete(..) => "Delete Server?",
+            Self::Create(_) => "Create server",
+            Self::Import(_) => "Import server",
+            Self::Rename(..) => "Rename server",
+            Self::Delete(..) => "Delete server?",
         }
     }
 
     fn action_label(&self) -> &'static str {
         match self {
-            Self::Delete(..) => "Delete Server",
-            Self::Rename(..) => "Save Name",
+            Self::Delete(..) => "Delete server",
+            Self::Rename(..) => "Save name",
             _ => self.title(),
         }
     }
@@ -81,9 +81,9 @@ impl Step {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Software => "Choose Software",
-            Self::Version => "Minecraft Version",
-            Self::Setup => "Name and Memory",
+            Self::Software => "Choose server software",
+            Self::Version => "Choose a version",
+            Self::Setup => "Set up your server",
         }
     }
 }
@@ -93,12 +93,29 @@ enum Field {
     Name,
     Version,
     Memory,
+    Eula,
 }
 
 enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// Keep the current selection when it is still visible. On a new filter,
+/// prefer an exact version, then the first visible release.
+fn filtered_version<'a>(versions: &'a [String], value: &str, query: &str) -> Option<&'a str> {
+    let query = query.trim();
+    let versions = versions.iter().map(String::as_str);
+    versions
+        .clone()
+        .find(|&v| v == query)
+        .or_else(|| versions.clone().find(|&v| v == value && v.contains(query)))
+        .or_else(|| versions.clone().find(|v| v.contains(query)))
+}
+
+fn eula_ready(software: &str, accepted: bool) -> bool {
+    software == "Velocity" || accepted
 }
 
 type Done = Box<dyn FnOnce(&mut gpui_kit::App)>;
@@ -122,6 +139,7 @@ struct Create {
     software_focus: FocusHandle,
     version: Entity<InputState>,
     query: Entity<InputState>,
+    versions_scroll: ScrollHandle,
     ram: Entity<InputState>,
     catalog: Load<Vec<String>>,
     catalog_request: u64,
@@ -135,6 +153,36 @@ struct Create {
     eula: bool,
     progress: Option<Value>,
     progress_task: Option<Task<()>>,
+}
+
+impl Create {
+    fn select(&mut self, version: &str, w: &mut Window, cx: &mut Context<Editor>) {
+        if self.version.read(cx).value().trim() == version {
+            return;
+        }
+        self.loader = "stable".into();
+        self.loaders.clear();
+        self.proxies.clear();
+        self.version
+            .update(cx, |state, cx| state.set_value(version, w, cx));
+    }
+
+    fn filter(&mut self, w: &mut Window, cx: &mut Context<Editor>) {
+        if let Load::Ready(versions) = &self.catalog {
+            let query = self.query.read(cx).value();
+            let current = self.version.read(cx).value();
+            let selected = filtered_version(versions, current.trim(), &query)
+                .unwrap_or_default()
+                .to_owned();
+            let index = versions
+                .iter()
+                .filter(|v| v.contains(query.trim()))
+                .position(|v| *v == selected)
+                .unwrap_or_default();
+            self.versions_scroll.scroll_to_item(index);
+            self.select(&selected, w, cx);
+        }
+    }
 }
 
 impl Editor {
@@ -172,14 +220,22 @@ impl Editor {
             let create = creating.then(|| {
                 let version = cx.new(|cx| InputState::new(window, cx).placeholder("1.21.11"));
                 let query =
-                    cx.new(|cx| InputState::new(window, cx).placeholder("Filter Versions…"));
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Filter versions…"));
                 let ram = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
                 Self::watch(&version, Field::Version, window, cx);
                 Self::watch(&ram, Field::Memory, window, cx);
-                cx.subscribe(&query, |_, _, event, cx| {
-                    if matches!(event, InputEvent::Change) {
+                cx.subscribe_in(&query, window, |this, _, event, w, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(create) = &mut this.create {
+                            create.filter(w, cx);
+                        }
+                        this.invalid = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } if this.version(cx).is_ok() => {
+                        this.primary(w, cx)
+                    }
+                    _ => {}
                 })
                 .detach();
                 Create {
@@ -189,6 +245,7 @@ impl Editor {
                     software_focus: cx.focus_handle(),
                     version,
                     query,
+                    versions_scroll: ScrollHandle::new(),
                     ram,
                     catalog: Load::Loading,
                     catalog_request: 0,
@@ -279,7 +336,11 @@ impl Editor {
     fn focus_field(&self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let input = match field {
             Field::Name => self.name.as_ref(),
-            Field::Version => self.create.as_ref().map(|create| &create.version),
+            Field::Version => self.create.as_ref().map(|create| match &create.catalog {
+                Load::Ready(_) => &create.query,
+                _ => &create.version,
+            }),
+            Field::Eula => None,
             Field::Memory => self
                 .create
                 .as_ref()
@@ -416,7 +477,7 @@ impl Editor {
         let Some(create) = &mut self.create else {
             return;
         };
-        if self.busy || software == "Forge" || create.software == software {
+        if self.busy || create.software == software {
             return;
         }
         if software == "Velocity" || create.software == "Velocity" {
@@ -479,16 +540,13 @@ impl Editor {
                     Ok(versions) if versions.is_empty() => {
                         Load::Failed("No versions were returned.".to_owned())
                     }
-                    Ok(versions) => {
-                        if create.version.read(cx).value().trim().is_empty() && !this.busy {
-                            create.version.update(cx, |state, cx| {
-                                state.set_value(versions[0].as_str(), window, cx)
-                            });
-                        }
-                        Load::Ready(versions)
-                    }
+                    Ok(versions) => Load::Ready(versions),
                     Err(problem) => Load::Failed(problem),
                 };
+                create.filter(window, cx);
+                if create.step == Step::Version {
+                    this.focus_field(Field::Version, window, cx);
+                }
                 cx.notify();
             },
         );
@@ -551,6 +609,15 @@ impl Editor {
             .as_ref()
             .expect("create editor has create fields");
         let version = create.version.read(cx).value();
+        if matches!(create.catalog, Load::Loading) {
+            return Err("Wait for the version list to load.");
+        }
+        if let Load::Ready(versions) = &create.catalog
+            && (!version.contains(create.query.read(cx).value().trim())
+                || !versions.iter().any(|entry| entry == version.trim()))
+        {
+            return Err("Select a version from the list.");
+        }
         if create.software == "Velocity"
             && !create.snapshots
             && version.trim().ends_with("-SNAPSHOT")
@@ -558,7 +625,7 @@ impl Editor {
             return Err("Enable snapshots to choose a preview build.");
         }
         if version.trim().is_empty() {
-            Err("Enter a Minecraft version or choose one from the list.")
+            Err("Enter a version or choose one from the list.")
         } else {
             Ok(version)
         }
@@ -597,6 +664,9 @@ impl Editor {
                     .expect("create editor has create fields");
                 let version = self.version(cx).map_err(|_| Field::Version)?;
                 let ram = self.heap(cx).map_err(|_| Field::Memory)?;
+                if !eula_ready(create.software, create.eula) {
+                    return Err(Field::Eula);
+                }
                 (
                     "createServer",
                     json!([{
@@ -752,5 +822,29 @@ impl Editor {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SOFTWARE, eula_ready, filtered_version};
+
+    #[test]
+    fn version_filter_preserves_visible_choices_and_clears_stale_ones() {
+        let releases = ["1.21.11", "1.21.10", "1.21.1", "1.20.5"].map(str::to_owned);
+        let pick = |current: &str, filter: &str| filtered_version(&releases, current, filter);
+        assert_eq!(pick("", ""), Some("1.21.11"));
+        assert_eq!(pick("1.21.10", "1.21"), Some("1.21.10"));
+        assert_eq!(pick("1.21.11", " 1.21.1 "), Some("1.21.1"));
+        assert_eq!(pick("1.21.11", "1.20"), Some("1.20.5"));
+        assert_eq!(pick("1.21.11", "1.19"), None);
+    }
+
+    #[test]
+    fn only_a_proxy_can_skip_the_game_server_eula() {
+        for (software, _) in SOFTWARE {
+            assert_eq!(eula_ready(software, false), software == "Velocity");
+            assert!(eula_ready(software, true));
+        }
     }
 }

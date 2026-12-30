@@ -38,7 +38,7 @@ impl Admin {
             .as_str()
             .is_some_and(|path| !path.is_empty());
         let general = group(
-            "General",
+            "Server details",
             vec![
                 list_row(
                     "Icon",
@@ -77,11 +77,11 @@ impl Admin {
                     cx,
                 ),
                 list_row(
-                    "Memory",
+                    "Memory (MB)",
                     match (limit.loading, limit.value) {
                         (true, _) => hint("Checking system memory…".into()),
-                        (_, Some(max)) => hint(format!("MB · up to {max}")),
-                        _ => hint("MB".into()),
+                        (_, Some(max)) => hint(format!("Up to {max} MB for the Java heap")),
+                        _ => hint("Maximum Java heap size".into()),
                     },
                     div().w(px(140.)).child(
                         naked_input(&s.memory, cx)
@@ -319,7 +319,7 @@ impl Admin {
                 ),
             cx,
         ));
-        let details = group("Server", info, cx);
+        let details = group("Installation", info, cx);
 
         let guard = self.can_change_files().err();
         let danger = group(

@@ -146,9 +146,9 @@ pub(super) fn count(value: usize) -> impl IntoElement {
 
 /// Lets an element fade in while rising a few pixels. `index` staggers siblings, so a
 /// list builds itself top to bottom instead of popping in at once.
-pub(super) fn rise(id: impl Into<ElementId>, index: usize, element: Div) -> AnyElement {
+pub(super) fn rise(id: impl Into<ElementId>, index: usize, element: Div, cx: &App) -> AnyElement {
     // Don't attach a per-frame animation to every entry in a long catalog.
-    if index >= 6 {
+    if index >= 6 || cx.reduce_motion() {
         return element.into_any_element();
     }
     let delay = index as f32 * 22.;

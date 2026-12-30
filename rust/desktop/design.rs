@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    component::{ActiveTheme, Theme, ThemeMode, button::Button},
+    component::{
+        ActiveTheme, Disableable, Icon, Theme, ThemeMode,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -114,6 +117,68 @@ pub fn capsule(id: impl Into<ElementId>) -> Button {
     )
 }
 
+/// Keep unavailable actions legible against either theme.
+pub fn action_enabled(button: Button, enabled: bool, p: Palette) -> Button {
+    button.disabled(!enabled).when(!enabled, |button| {
+        button
+            .bg(p.control)
+            .border_color(transparent_black())
+            .text_color(p.muted)
+    })
+}
+
+pub fn glyph(path: &'static str, color: Hsla, size: f32) -> Svg {
+    svg()
+        .path(path)
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
+
+pub fn create_button(id: &'static str) -> Button {
+    capsule(id)
+        .primary()
+        .icon(Icon::empty().path("icons/plus.svg"))
+        .label("Create server")
+}
+
+pub fn import_button(id: &'static str) -> Button {
+    capsule(id)
+        .icon(Icon::empty().path("icons/upload.svg"))
+        .label("Import ZIP")
+        .tooltip("Import a Catalyst server export")
+}
+
+/// Keep power controls visually secondary to the main page action.
+pub fn power_button(id: impl Into<ElementId>, name: &str, online: bool, cx: &App) -> Button {
+    let p = Palette::of(cx);
+    let (label, icon, tone) = if online {
+        ("Stop", "icons/square.svg", p.danger)
+    } else {
+        ("Start", "icons/play.svg", p.accent)
+    };
+    let fill = if online {
+        p.control
+    } else {
+        super::motion::mix(p.panel, tone, 0.12)
+    };
+    capsule(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(fill)
+                .hover(super::motion::mix(p.panel, tone, 0.23))
+                .active(super::motion::mix(p.panel, tone, 0.30))
+                .foreground(if online { p.text } else { p.accent_ink() }),
+        )
+        .bg(fill)
+        .w(px(86.))
+        .h(px(34.))
+        .px_0()
+        .icon(Icon::empty().path(icon).size(px(14.)))
+        .label(label)
+        .accessibility_label(format!("{label} {name}"))
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub background: Hsla,
@@ -145,6 +210,11 @@ pub(super) struct Appearance {
 impl Global for Appearance {}
 
 impl Palette {
+    /// Small labels on a tinted surface need more contrast than icons.
+    fn accent_ink(self) -> Hsla {
+        super::motion::mix(self.accent, self.text, 0.30)
+    }
+
     pub fn of(cx: &App) -> Self {
         Self::new(
             cx.theme().is_dark(),
@@ -344,6 +414,65 @@ pub fn field(label: impl Into<SharedString>, input: impl IntoElement, cx: &App) 
 pub fn text<'v>(value: &'v Value, key: &str) -> &'v str {
     value[key].as_str().unwrap_or_default()
 }
+
+/// Services store UTC. Show the same local time in the console, files and backups.
+pub fn timestamp(stamp: &str, format: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(stamp).map_or_else(
+        |_| stamp.to_owned(),
+        |value| {
+            value
+                .with_timezone(&chrono::Local)
+                .format(format)
+                .to_string()
+        },
+    )
+}
+
+/// Configured Java heap sizes are in MB, not bytes or measured RSS.
+pub fn ram(mb: u64) -> String {
+    if mb < 1024 {
+        format!("{mb} MB")
+    } else if mb.is_multiple_of(1024) {
+        format!("{} GB", mb / 1024)
+    } else {
+        format!("{:.1} GB", mb as f64 / 1024.)
+    }
+}
+
+pub fn player_count(record: &Value) -> Option<u64> {
+    text(record, "players")
+        .split('/')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Only game servers have a meaningful player limit. Velocity reports a
+/// separate connection count and its configured maximum is a display hint.
+pub fn players_label(record: &Value) -> Option<String> {
+    if text(record, "status") != "Online" {
+        return None;
+    }
+    let count = player_count(record)?;
+    if text(record, "framework") == "Velocity" {
+        // The registry can't distinguish an unmeasured proxy from one with no connections.
+        return (count > 0).then(|| format!("{count} connected"));
+    }
+    let limit = text(record, "players")
+        .split_once('/')
+        .and_then(|(_, max)| max.trim().parse::<u64>().ok())
+        .filter(|&max| max > 0);
+    Some(match limit {
+        Some(max) => format!("{count} / {max} players"),
+        None if count == 1 => "1 player".into(),
+        None => format!("{count} players"),
+    })
+}
+
+pub fn can_start(status: &str) -> bool {
+    matches!(status, "Offline" | "Idle" | "Crashed" | "Failed")
+}
 pub fn size(bytes: u64) -> String {
     let mut value = bytes as f64;
     for unit in ["B", "KB", "MB", "GB", "TB"] {
@@ -444,7 +573,6 @@ pub fn list_row(
 
 /// A destructive action that is easy to hit and clearly lights up under the pointer.
 pub fn danger_capsule(id: impl Into<ElementId>, cx: &App) -> Button {
-    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
     let p = Palette::of(cx);
     capsule(id).custom(
         ButtonCustomVariant::new(cx)
@@ -457,7 +585,6 @@ pub fn danger_capsule(id: impl Into<ElementId>, cx: &App) -> Button {
 
 /// A quiet pill button for secondary actions inside rows.
 pub fn soft_capsule(id: impl Into<ElementId>, cx: &App) -> Button {
-    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
     let p = Palette::of(cx);
     capsule(id).custom(
         ButtonCustomVariant::new(cx)
@@ -523,30 +650,58 @@ pub fn player_head(name: &str, size: f32) -> Img {
     })
 }
 
-/// A server's icon: its own picture when one is set, otherwise a little pixel block
-/// picked at random per server and kept, so each server keeps its look.
+/// Use the same block for a missing custom icon as for an unset one.
 pub fn server_icon(record: &Value, size: f32, _cx: &App) -> AnyElement {
     let radius = px(size * 0.28);
-    if let Some(path) = record["iconPath"].as_str().filter(|path| !path.is_empty()) {
-        return img(std::path::PathBuf::from(path))
-            .size(px(size))
-            .flex_shrink_0()
-            .rounded(radius)
-            .into_any_element();
-    }
-    // Without a picture of its own, a server shows a random block, fixed by its id.
     let id = text(record, "id");
     let key = if id.is_empty() {
         text(record, "name")
     } else {
         id
     };
+    if let Some(path) = record["iconPath"].as_str().filter(|path| !path.is_empty()) {
+        let key = key.to_owned();
+        return img(std::path::PathBuf::from(path))
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(radius)
+            .with_fallback(move || super::block_icon::block(&key, size).into_any_element())
+            .into_any_element();
+    }
     super::block_icon::block(key, size).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Hsla, PageLayout, Palette, Rgba, px};
+
+    #[test]
+    fn summary_and_lists_handle_missing_capacity_and_proxy_counts() {
+        use super::players_label;
+        use serde_json::json;
+        let mut server = json!({"status":"Offline","framework":"Paper","players":"12 / 50"});
+        assert_eq!(players_label(&server), None);
+        server["status"] = "Online".into();
+        assert_eq!(players_label(&server).as_deref(), Some("12 / 50 players"));
+        server["players"] = "1/0".into();
+        assert_eq!(players_label(&server).as_deref(), Some("1 player"));
+        server["framework"] = "Velocity".into();
+        assert_eq!(players_label(&server).as_deref(), Some("1 connected"));
+        server["players"] = "0/100".into();
+        assert_eq!(players_label(&server), None);
+        server["players"] = "—".into();
+        assert_eq!(players_label(&server), None);
+    }
+
+    #[test]
+    fn start_controls_agree_on_terminal_and_transitional_states() {
+        for status in ["Offline", "Idle", "Failed", "Crashed"] {
+            assert!(super::can_start(status));
+        }
+        for status in ["Online", "Starting", "Stopping", "Restarting", ""] {
+            assert!(!super::can_start(status));
+        }
+    }
 
     #[test]
     fn header_tracks_the_page_while_the_assistant_button_stays_put() {
@@ -595,6 +750,13 @@ mod tests {
                 check(p.on_accent, p.accent);
                 check(p.on_accent, p.danger);
                 check(p.text, p.raised);
+                for tint in [0.12, 0.23, 0.30] {
+                    check(
+                        p.accent_ink(),
+                        crate::desktop::motion::mix(p.panel, p.accent, tint),
+                    );
+                    check(p.text, crate::desktop::motion::mix(p.panel, p.danger, tint));
+                }
             }
         }
     }

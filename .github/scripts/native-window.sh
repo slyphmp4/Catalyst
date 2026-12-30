@@ -89,11 +89,15 @@ open_command "open gateway"
 capture_window velocity
 click_at 825 100
 capture_window properties
-click_at 950 548
+# Filter by the raw key so the row stays in reach when other properties change.
+click_at 900 186
+xdotool type --delay 100 "motd"
+sleep 1
+click_at 950 274
 xdotool key --clearmodifiers ctrl+a
 xdotool type --delay 50 "Gateway test"
 capture_window edited
-click_at 996 260
+click_at 996 674
 capture_window saved
 grep -Fq 'Gateway test' "$profile/servers/proxy/velocity.toml"
 click_at 505 100
@@ -109,9 +113,8 @@ grep -Eq '^online-mode=true' "$profile/servers/hub/server.properties"
 grep -Eq '^server-port=25590' "$profile/servers/hub/server.properties"
 open_command "create new"
 capture_window create
-# The editor deliberately disables Escape while it owns a form. Click
-# Cancel on step one to close it before testing the other destinations.
-click_at 460 557
+# Escape cancels the first step, regardless of the dialog height.
+xdotool key --clearmodifiers Escape
 sleep 1
 open_command "servers"
 capture_window servers
@@ -169,7 +172,7 @@ click_at 630 100
 capture_window compact-history
 xdotool windowsize --sync "$window" 1170 770
 capture_window history
-click_at 594 210
+click_at 558 159
 capture_window performance
 expect_change history performance
 

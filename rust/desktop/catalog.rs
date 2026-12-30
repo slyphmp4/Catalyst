@@ -38,13 +38,13 @@ const MAX_PROJECTS: usize = 32;
 const SORTS: [(&str, &str); 4] = [
     ("Relevance", "relevance"),
     ("Downloads", "downloads"),
-    ("Recently Updated", "updated"),
+    ("Recently updated", "updated"),
     ("Newest", "newest"),
 ];
 const FILTERS: [&str; 3] = [
-    "This Server",
-    "Any Minecraft Version",
-    "All Loaders and Versions",
+    "This server",
+    "Any Minecraft version",
+    "All loaders and versions",
 ];
 type Choice = Entity<SelectState<Vec<&'static str>>>;
 
@@ -171,7 +171,7 @@ impl Catalog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search Modrinth…"));
         let sort = cx.new(|cx| {
             SelectState::new(
                 SORTS.map(|(label, _)| label).to_vec(),
@@ -183,7 +183,13 @@ impl Catalog {
         let filter =
             cx.new(|cx| SelectState::new(FILTERS.to_vec(), Some(IndexPath::new(0)), window, cx));
         cx.subscribe_in(&query, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+            let cleared = matches!(event, InputEvent::Change)
+                && this.query.read(cx).value().is_empty()
+                && this
+                    .search
+                    .as_ref()
+                    .is_some_and(|(request, _)| !request.query.is_empty());
+            if cleared || matches!(event, InputEvent::PressEnter { .. }) {
                 this.submit_search(window, cx);
             }
         })
@@ -382,6 +388,14 @@ impl Catalog {
             && self.installed_error.is_none()
             && !self.checking_installs
             && self.changing.is_none()
+    }
+
+    fn content_name(&self) -> &'static str {
+        if self.server.as_ref().is_some_and(|s| s.kind == "mod") {
+            "mods"
+        } else {
+            "plugins"
+        }
     }
 }
 

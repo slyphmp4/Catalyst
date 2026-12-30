@@ -53,6 +53,7 @@ pub(super) fn segmented(
                 .accessibility_label(*label)
                 .aria_selected(index == selected)
                 .rounded_full()
+                .px_1()
                 .w(px(width))
                 .h(px(HEIGHT - PAD * 2.))
                 .bg(transparent_black())

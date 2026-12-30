@@ -1,6 +1,6 @@
 use super::*;
-use design::{Metrics, TypeRole, capsule, typography};
-use gpui_kit::component::IconName;
+use design::{Metrics, TypeRole, capsule, glyph, ram, typography};
+use gpui_kit::component::{Icon, IconName};
 
 impl Overview {
     /// Folder and export are secondary, so they sit as quiet icon buttons next to the
@@ -9,6 +9,7 @@ impl Overview {
         let p = Palette::of(cx);
         let status = text(&self.record, "status");
         let active = matches!(status, "Online" | "Starting");
+        let idle = design::can_start(status);
         let icon = |id: &'static str, path: &'static str, label: &'static str| {
             Button::new(id)
                 .ghost()
@@ -20,16 +21,19 @@ impl Overview {
         };
         row()
             .justify_end()
+            .flex_shrink_0()
             .gap_2()
             .child(
-                icon("folder", "icons/folder-open.svg", "Open folder").on_click(cx.listener(
-                    |this, _, w, cx| this.mutate("openServerFolder", json!([this.id]), w, cx),
-                )),
+                icon("folder", "icons/folder-open.svg", "Open folder")
+                    .disabled(self.working)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.mutate("openServerFolder", json!([this.id]), w, cx)
+                    })),
             )
             .child(
                 icon("export", "icons/download.svg", "Export as ZIP")
-                    .disabled(self.working || matches!(status, "Online" | "Starting" | "Stopping"))
-                    .tooltip(if matches!(status, "Online" | "Starting" | "Stopping") {
+                    .disabled(self.working || !idle)
+                    .tooltip(if !idle {
                         "Stop the server before exporting."
                     } else {
                         "Export as ZIP"
@@ -39,6 +43,7 @@ impl Overview {
             .when(status == "Online", |ui| {
                 ui.child(
                     capsule("restart")
+                        .icon(Icon::empty().path("icons/rotate-cw.svg"))
                         .label("Restart")
                         .disabled(self.working)
                         .on_click(cx.listener(|this, _, w, cx| {
@@ -50,6 +55,7 @@ impl Overview {
                 ui.child(
                     capsule("server-process")
                         .danger()
+                        .icon(Icon::empty().path("icons/square.svg"))
                         .label("Stop")
                         .disabled(self.working)
                         .on_click(cx.listener(|this, _, w, cx| {
@@ -61,12 +67,15 @@ impl Overview {
                 ui.child(
                     capsule("server-process")
                         .primary()
-                        .label(if matches!(status, "Starting" | "Stopping") {
+                        .when(idle, |button| {
+                            button.icon(Icon::empty().path("icons/play.svg"))
+                        })
+                        .label(if matches!(status, "Stopping" | "Restarting") {
                             status
                         } else {
                             "Start"
                         })
-                        .disabled(self.working || matches!(status, "Starting" | "Stopping"))
+                        .disabled(self.working || !idle)
                         .on_click(cx.listener(|this, _, w, cx| this.start(w, cx))),
                 )
             })
@@ -77,8 +86,10 @@ impl Overview {
         let p = Palette::of(cx);
         let online = text(&self.record, "status") == "Online";
         if let Some(alias) = self.record["proxyLink"]["alias"].as_str() {
-            return row().child(
+            return row().min_w_0().child(
                 typography(TypeRole::Subhead)
+                    .min_w_0()
+                    .truncate()
                     .text_color(p.muted)
                     .child(format!("Velocity  ·  /server {alias}")),
             );
@@ -97,10 +108,19 @@ impl Overview {
                 self.ip.as_ref().map(|ip| format!("{ip}:{}", self.port()))
             }
         });
-        let mut bar = row().gap_2().min_w_0();
+        let mut bar = row().gap_2().flex_1().min_w_0();
         if let Some(address) = address {
             let hidden = design::addresses_hidden(cx) && !self.reveal;
-            bar = bar.child(address_chip(address, hidden, online && !sharing, p));
+            bar = bar.child(
+                address_chip(
+                    &address,
+                    hidden,
+                    online && !sharing,
+                    self.copied.is_some(),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_address(&address, cx))),
+            );
             if design::addresses_hidden(cx) {
                 bar = bar.child(
                     Button::new("reveal-address")
@@ -112,6 +132,11 @@ impl Overview {
                             IconName::Eye
                         })
                         .tooltip(if self.reveal {
+                            "Hide address"
+                        } else {
+                            "Show address"
+                        })
+                        .accessibility_label(if self.reveal {
                             "Hide address"
                         } else {
                             "Show address"
@@ -138,6 +163,7 @@ impl Overview {
                 capsule("share")
                     .ghost()
                     .label("Share online")
+                    .tooltip("Open a public tunnel with ngrok")
                     .disabled(self.working)
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.mutate("startNgrok", json!([this.id, this.port()]), w, cx)
@@ -148,27 +174,14 @@ impl Overview {
     }
 }
 
-fn ram(mb: u64) -> String {
-    if mb < 1024 {
-        format!("{mb} MB")
-    } else if mb.is_multiple_of(1024) {
-        format!("{} GB", mb / 1024)
-    } else {
-        format!("{:.1} GB", mb as f64 / 1024.)
-    }
-}
-
 impl Render for Overview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let online = text(&self.record, "status") == "Online";
         let proxy = self.record["framework"] == "Velocity";
         let live = |key: &str| self.stats[key].as_u64().filter(|_| online);
-        let players = match (online && self.stats["playersKnown"] != false, proxy) {
-            (false, _) => "—".into(),
-            (true, true) => live("playerCount").map_or("—".into(), |n| n.to_string()),
-            (true, false) => text(&self.record, "players").replace(' ', ""),
-        };
+        let status = text(&self.record, "status");
+        let (players, player_hint) = player_metric(&self.record, &self.stats);
         let resident = live("processMemoryMB");
         let used = resident.or_else(|| live("memoryUsedMB"));
         let limit = live("memoryMaxMB").or_else(|| self.record["ramMB"].as_u64());
@@ -180,28 +193,19 @@ impl Render for Overview {
             "Memory"
         };
         let limit = limit.map_or_else(
-            || source.into(),
-            |mb| format!("{} · {} heap limit", source, ram(mb)),
+            || "Heap limit unknown".into(),
+            |mb| format!("{} heap limit", ram(mb)),
         );
         let tick = self.stats["tps"].as_f64().filter(|_| online);
         let stats = [
             (
-                "Players now",
+                if proxy { "Connections" } else { "Players" },
                 players,
-                if !online {
-                    "Server offline"
-                } else if proxy && self.stats["playersKnown"] != true {
-                    "Waiting for player count"
-                } else if proxy {
-                    "Connected to proxy"
-                } else {
-                    "Live player count"
-                }
-                .to_owned(),
+                player_hint,
                 Hsla::from(rgb(0x5782ee)),
             ),
             (
-                "Memory usage",
+                source,
                 used.map_or("—".into(), ram),
                 limit,
                 Hsla::from(rgb(0x9871dc)),
@@ -218,11 +222,11 @@ impl Render for Overview {
                     "Tick rate",
                     tick.map_or("—".into(), |tps| format!("{tps:.1} TPS")),
                     if tick.is_some() && self.stats["tpsEstimated"] == true {
-                        "Estimated from tick time"
+                        "Estimated TPS"
                     } else if online && tick.is_none() {
-                        "Waiting for tick data"
+                        "Waiting for data"
                     } else {
-                        "20.0 TPS is ideal"
+                        "Target 20 TPS"
                     }
                     .to_owned(),
                     p.positive,
@@ -231,7 +235,7 @@ impl Render for Overview {
             (
                 "Storage",
                 self.disk.map_or("—".into(), design::size),
-                "Server files on disk".into(),
+                "Server files".into(),
                 p.muted,
             ),
         ];
@@ -246,8 +250,8 @@ impl Render for Overview {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .px_4()
-                            .py_3()
+                            .px(px(if compact { 12. } else { 16. }))
+                            .py(px(if compact { 10. } else { 14. }))
                             .rounded(px(Metrics::CARD_RADIUS))
                             .bg(p.panel)
                             .child(
@@ -258,9 +262,11 @@ impl Render for Overview {
                             .child(
                                 row()
                                     .justify_between()
-                                    .gap_1()
-                                    .child(typography(TypeRole::Headline).truncate().child(value))
-                                    .children(self.history.chart(i, color)),
+                                    .gap_3()
+                                    .child(
+                                        typography(TypeRole::Headline).flex_shrink_0().child(value),
+                                    )
+                                    .when(online, |row| row.children(self.history.chart(i, color))),
                             )
                             .child(
                                 typography(TypeRole::Footnote)
@@ -270,25 +276,72 @@ impl Render for Overview {
                             )
                     },
                 ));
+        let has_logs = !self.logs.is_empty();
         let console = column()
             .flex_1()
-            .min_h(px(if compact { 112. } else { 162. }))
+            .min_h_0()
             .rounded(px(Metrics::CARD_RADIUS))
             .bg(p.panel)
             .overflow_hidden()
             .child(
+                row()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .px_4()
+                    .h(px(if compact { 34. } else { 42. }))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(glyph("icons/terminal.svg", p.muted, 16.))
+                    .child(typography(TypeRole::Button).child("Console"))
+                    .child(div().flex_1())
+                    .when(has_logs, |el| {
+                        el.child(
+                            Button::new("latest-logs")
+                                .ghost()
+                                .rounded_full()
+                                .h(px(30.))
+                                .px_2()
+                                .accessibility_label("Jump to latest output")
+                                .tooltip("Jump to latest output")
+                                .child(
+                                    row()
+                                        .gap_1()
+                                        .child(
+                                            typography(TypeRole::Footnote)
+                                                .text_color(p.muted)
+                                                .child("Latest"),
+                                        )
+                                        .child(glyph("icons/arrow-down-to-line.svg", p.muted, 15.)),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
                 TypeRole::Footnote
                     .style(design::scroll("console-lines").track_scroll(&self.scroll))
-                    .px_5()
-                    .py_4()
+                    .px_4()
+                    .py(px(if compact { 8. } else { 12. }))
                     .gap(px(2.))
                     .font_family("Google Sans Code")
-                    .when(self.logs.is_empty(), |ui| {
-                        ui.text_color(p.muted).child(if online {
-                            "Waiting for output…"
-                        } else {
-                            "Start the server to see its console."
-                        })
+                    .when(!has_logs, |ui| {
+                        ui.items_center().justify_center().child(
+                            typography(TypeRole::Subhead)
+                                .text_color(p.muted)
+                                .font_family("SN Pro")
+                                .child(
+                                    if online
+                                        || matches!(status, "Starting" | "Stopping" | "Restarting")
+                                    {
+                                        "Waiting for console output…"
+                                    } else {
+                                        "Start the server to see console output."
+                                    },
+                                ),
+                        )
                     })
                     .children(self.logs.iter().enumerate().map(|(index, line)| {
                         let color = match line.kind {
@@ -317,36 +370,7 @@ impl Render for Overview {
                             )
                     })),
             )
-            .child(
-                div()
-                    .p_2()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                        let keys = &event.keystroke;
-                        if keys.modifiers.modified() {
-                            return;
-                        }
-                        match keys.key.as_str() {
-                            "up" => this.recall(true, w, cx),
-                            "down" => this.recall(false, w, cx),
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .child(
-                        Input::new(&self.input)
-                            .h(px(Metrics::CONTROL_HEIGHT))
-                            .aria_label("Minecraft command")
-                            .appearance(false)
-                            .prefix(
-                                typography(TypeRole::RowTitle)
-                                    .text_color(p.tertiary)
-                                    .child("›"),
-                            )
-                            .disabled(!online),
-                    ),
-            );
+            .when(online, |console| console.child(self.command_bar(p, cx)));
         column()
             .size_full()
             .min_h_0()
@@ -361,63 +385,224 @@ impl Render for Overview {
                     .child(self.actions(cx)),
             )
             .child(tiles)
+            .when_some(self.message.clone(), |ui, msg| {
+                ui.child(
+                    row()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            design::scroll("overview-message")
+                                .flex_1()
+                                .min_w_0()
+                                .max_h(px(58.))
+                                .child(design::error(msg, cx)),
+                        )
+                        .child(
+                            Button::new("dismiss-error")
+                                .ghost()
+                                .rounded_full()
+                                .size(px(32.))
+                                .p_0()
+                                .accessibility_label("Dismiss message")
+                                .child(glyph("icons/x.svg", p.muted, 16.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.message = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(console)
-            .when_some(
-                self.message.as_ref().filter(|(err, _)| *err),
-                |ui, (_, msg)| {
-                    ui.child(
-                        typography(TypeRole::Subhead)
-                            .text_color(p.danger)
-                            .child(msg.clone()),
-                    )
-                },
+    }
+}
+
+impl Overview {
+    fn command_bar(&self, p: Palette, cx: &Context<Self>) -> Div {
+        row()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(p.border)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let keys = &event.keystroke;
+                if keys.modifiers.modified() {
+                    return;
+                }
+                match keys.key.as_str() {
+                    "up" => this.recall(true, w, cx),
+                    "down" => this.recall(false, w, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .h(px(Metrics::CONTROL_HEIGHT))
+                        .aria_label("Minecraft command")
+                        .appearance(false)
+                        .prefix(
+                            typography(TypeRole::Headline)
+                                .text_color(p.accent)
+                                .child("›"),
+                        ),
+                ),
+            )
+            .child(
+                Button::new("send-command")
+                    .rounded_full()
+                    .size(px(32.))
+                    .p_0()
+                    .when(self.has_command, ButtonVariants::primary)
+                    .disabled(!self.has_command || self.working)
+                    .icon(Icon::empty().path("icons/arrow-up.svg"))
+                    .accessibility_label("Send command")
+                    .tooltip("Send command (Enter)")
+                    .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
             )
     }
 }
 
-/// The server address as a quiet chip; clicking copies it.
+fn player_metric(record: &Value, stats: &Value) -> (String, String) {
+    let status = text(record, "status");
+    if status != "Online" {
+        return (
+            "—".into(),
+            match status {
+                "Starting" | "Restarting" | "Stopping" => {
+                    format!("Server {}", status.to_lowercase())
+                }
+                _ => "Server offline".into(),
+            },
+        );
+    }
+    let proxy = record["framework"] == "Velocity";
+    let count = stats["playerCount"].as_u64().or_else(|| {
+        if proxy {
+            None
+        } else {
+            design::player_count(record)
+        }
+    });
+    let Some(count) = count.filter(|_| stats["playersKnown"] != false) else {
+        return ("—".into(), "Waiting for data".into());
+    };
+    if proxy {
+        return (count.to_string(), "Connected to proxy".into());
+    }
+    let max = stats["maxPlayers"].as_u64().or_else(|| {
+        text(record, "players")
+            .split_once('/')?
+            .1
+            .trim()
+            .parse()
+            .ok()
+    });
+    let hint = match max.filter(|&n| n > 0) {
+        Some(1) => "1 player slot".into(),
+        Some(n) => format!("{n} player slots"),
+        None => "Online now".into(),
+    };
+    (count.to_string(), hint)
+}
+
 /// The join address as a copy button; copying always gives the real address, even
 /// while it is masked on screen.
-fn address_chip(address: String, hidden: bool, configured: bool, p: Palette) -> Button {
+fn address_chip(address: &str, hidden: bool, configured: bool, copied: bool, p: Palette) -> Button {
     let shown = if hidden {
-        design::mask_address(&address)
+        design::mask_address(address)
     } else {
-        address.clone()
+        address.to_owned()
     };
-    let shown = if configured {
-        format!("Configured: {shown}")
-    } else {
-        shown
-    };
+    // Keep the port readable even if the hostname or its privacy mask is long.
+    let (host, port) = shown
+        .rsplit_once(':')
+        .filter(|(_, port)| port.parse::<u16>().is_ok())
+        .map_or((shown.as_str(), None), |(host, port)| {
+            (host, Some(format!(":{port}")))
+        });
+    let ink = if copied { p.positive } else { p.text };
     Button::new("copy-address")
         .ghost()
         .rounded_full()
         .h(px(Metrics::CONTROL_HEIGHT))
         .px_4()
         .bg(p.panel)
+        .flex_shrink_1()
         .min_w_0()
-        .accessibility_label("Copy address")
-        .tooltip(if configured {
+        .accessibility_label(if copied {
+            "Address copied"
+        } else {
+            "Copy address"
+        })
+        .tooltip(if copied {
+            "Address copied"
+        } else if configured {
             "Copy configured address. Port changes take effect after restart."
         } else {
             "Copy address"
         })
         .child(
             row()
+                .max_w_full()
                 .gap_2()
-                .child(
-                    svg()
-                        .path("icons/copy.svg")
-                        .size(px(15.))
-                        .text_color(p.muted),
-                )
+                .child(if copied {
+                    glyph("icons/check.svg", p.positive, 16.)
+                } else {
+                    glyph("icons/copy.svg", p.muted, 16.)
+                })
                 .min_w_0()
                 .child(
-                    typography(TypeRole::RowTitle)
+                    row()
                         .min_w_0()
-                        .truncate()
-                        .child(shown),
+                        .child(
+                            typography(TypeRole::Button)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(ink)
+                                .child(host.to_owned()),
+                        )
+                        .when_some(port, |el, port| {
+                            el.child(
+                                typography(TypeRole::Button)
+                                    .flex_shrink_0()
+                                    .text_color(ink)
+                                    .child(port),
+                            )
+                        }),
                 ),
         )
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::player_metric;
+    use serde_json::json;
+
+    #[test]
+    fn overview_prefers_live_counts_and_hides_unknown_or_old_stats() {
+        let record = json!({"status":"Online","players":"4/16","framework":"Paper"});
+        let live = json!({"playerCount":5,"maxPlayers":20,"playersKnown":true});
+        assert_eq!(
+            player_metric(&record, &live),
+            ("5".into(), "20 player slots".into())
+        );
+        assert_eq!(
+            player_metric(&record, &json!(null)),
+            ("4".into(), "16 player slots".into())
+        );
+        let proxy = json!({"status":"Online","players":"0/50","framework":"Velocity"});
+        assert_eq!(
+            player_metric(&proxy, &live),
+            ("5".into(), "Connected to proxy".into())
+        );
+        assert_eq!(
+            player_metric(&proxy, &json!({"playersKnown":false,"playerCount":0})).0,
+            "—"
+        );
+        assert_eq!(player_metric(&json!({"status":"Starting"}), &live).0, "—");
+        assert_eq!(player_metric(&json!({"status":"Offline"}), &live).0, "—");
+    }
 }

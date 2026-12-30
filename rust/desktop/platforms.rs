@@ -100,9 +100,7 @@ impl Desktop {
                     .gap_3()
                     .child(typography(TypeRole::Headline).child("Velocity network"))
                     .child(
-                        capsule("create-for-proxy")
-                            .primary()
-                            .label("Create server")
+                        design::create_button("create-for-proxy")
                             .disabled(disabled)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.fleet.update(cx, |fleet, cx| {

@@ -2,7 +2,6 @@ mod players;
 use players::player_row;
 
 use gpui_kit::component::{
-    Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::Input,
@@ -36,7 +35,7 @@ impl Analytics {
             Pane::Players => self.players(snapshot, live, cx),
             Pane::Sessions => self.sessions(snapshot, cx),
             Pane::Events => event_panel(
-                "Lifetime Server Events",
+                "Lifetime server events",
                 &snapshot.overview,
                 &SERVER_EVENTS,
                 cx,
@@ -78,7 +77,7 @@ impl Analytics {
         let online = count(overview, "currentOnline");
         let peak = overview["peakOnline"]
             .as_u64()
-            .map(|peak| format!("{peak} peak online"));
+            .map(|peak| format!("Peak online  {peak}"));
         column()
             .gap(px(Metrics::PAGE_INSET))
             .child(
@@ -97,7 +96,7 @@ impl Analytics {
                                         if live {
                                             "Players online"
                                         } else {
-                                            "Players, last sample"
+                                            "Players at last update"
                                         },
                                         p,
                                     ))
@@ -122,7 +121,7 @@ impl Analytics {
             ))
             .child(metric_band(
                 [
-                    Metric::new("Players", count(overview, "uniquePlayers")).note(format!(
+                    Metric::new("Unique players", count(overview, "uniquePlayers")).note(format!(
                         "{} new · {} returning",
                         count(overview, "newPlayers"),
                         count(overview, "returningPlayers")
@@ -161,7 +160,7 @@ impl Analytics {
             .map_while(|player| Some((player, player.last_join?)))
             .take(15)
             .peekable();
-        let recent = column().gap_2().child(section("Recent Joins", cx));
+        let recent = column().gap_2().child(section("Recent joins", cx));
         let recent =
             if joins.peek().is_none() {
                 recent.child(muted("No player joins recorded yet.", p))
@@ -176,8 +175,8 @@ impl Analytics {
             .child(metric_band(
                 [
                     Metric::new("Joins", count(overview, "totalJoins")),
-                    Metric::new("New Players", count(overview, "newPlayers")),
-                    Metric::new("Returning Players", count(overview, "returningPlayers")),
+                    Metric::new("New players", count(overview, "newPlayers")),
+                    Metric::new("Returning players", count(overview, "returningPlayers")),
                     Metric::new(
                         "Avg. playtime",
                         duration_counter(overview, "averagePlayTimeSeconds"),
@@ -244,7 +243,7 @@ impl Analytics {
                         row()
                             .gap_3()
                             .flex_wrap()
-                            .child(section("Memory Units", cx))
+                            .child(section("Memory units", cx))
                             .child(memory_tabs),
                     )
                     .child(frame.panel(memory)),
@@ -370,7 +369,7 @@ impl<'a> Metric<'a> {
 }
 
 fn tick_rate<'a>(value: &Value) -> Metric<'a> {
-    Metric::new("TPS", decimal(value, "currentTps", "")).note("Best at 20")
+    Metric::new("Tick rate", decimal(value, "currentTps", "TPS")).note("Target 20 TPS")
 }
 
 fn tick_time<'a>(value: &Value) -> Metric<'a> {
@@ -396,14 +395,23 @@ fn metric_band<const N: usize>(metrics: [Metric<'_>; N], cx: &App) -> Div {
                 .rounded(px(16.))
                 .bg(p.panel)
                 .child(muted(metric.title, p))
-                .child(typography(TypeRole::Stat).child(metric.value))
-                .children((!metric.note.is_empty()).then(|| muted(metric.note, p)))
-                .children(
-                    metric
-                        .history
-                        .filter(|samples| samples.len() >= 2)
-                        .map(|samples| charts::sparkline(samples, p.muted)),
+                .child(
+                    row()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            typography(TypeRole::Stat)
+                                .flex_shrink_0()
+                                .child(metric.value),
+                        )
+                        .children(
+                            metric
+                                .history
+                                .filter(|samples| samples.len() >= 2)
+                                .map(|samples| charts::sparkline(samples, p.accent)),
+                        ),
                 )
+                .children((!metric.note.is_empty()).then(|| muted(metric.note, p)))
         }))
 }
 

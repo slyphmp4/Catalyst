@@ -71,16 +71,36 @@ enum Tab {
     Analytics,
     Settings,
 }
-const TABS: [(Tab, &str); 8] = [
-    (Tab::Overview, "Overview"),
-    (Tab::Content, "Content"),
-    (Tab::Plugins, "Plugins"),
-    (Tab::Network, "Network"),
-    (Tab::Files, "Files"),
-    (Tab::Properties, "Properties"),
-    (Tab::Analytics, "Analytics"),
-    (Tab::Settings, "Settings"),
-];
+
+impl Tab {
+    const ALL: [Self; 8] = [
+        Self::Overview,
+        Self::Content,
+        Self::Plugins,
+        Self::Network,
+        Self::Files,
+        Self::Properties,
+        Self::Analytics,
+        Self::Settings,
+    ];
+
+    fn label(self, framework: &str) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Content => match framework {
+                "Paper" | "Purpur" | "Velocity" => "Plugins",
+                "Fabric" | "Cardboard" | "Forge" => "Mods",
+                _ => "Content",
+            },
+            Self::Plugins => "Plugins",
+            Self::Network => "Network",
+            Self::Files => "Files",
+            Self::Properties => "Properties",
+            Self::Analytics => "Analytics",
+            Self::Settings => "Settings",
+        }
+    }
+}
 
 struct Server {
     id: String,
@@ -118,6 +138,7 @@ impl Server {
                 let _ = desktop.update(cx, |desktop, _| {
                     if let Some(server) = &mut desktop.server {
                         server.catalog = None;
+                        server.plugins = None;
                     }
                 });
             })
@@ -229,8 +250,7 @@ impl Desktop {
         let watches = vec![
             Self::command_shortcut(cx),
             cx.subscribe_in(&fleet, w, |this, _, event, w, cx| match event {
-                FleetEvent::Open(id) => this.open_server(id, false, w, cx),
-                FleetEvent::Start(id) => this.open_server(id, true, w, cx),
+                FleetEvent::Server(id, action) => this.server_action(id, *action, w, cx),
                 FleetEvent::Refresh => this.reload(cx),
             }),
             cx.subscribe_in(&preferences, w, |this, _, event, w, cx| match event {

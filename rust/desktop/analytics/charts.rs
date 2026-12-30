@@ -21,11 +21,11 @@ pub(super) enum TrendKind {
 impl TrendKind {
     fn title(self) -> &'static str {
         match self {
-            Self::Players => "Players Over Time",
-            Self::TickRate => "Tick Rate History",
-            Self::TickTime => "Tick Time History",
-            Self::MemoryPercent => "Memory Pressure",
-            Self::MemoryMb => "Memory History",
+            Self::Players => "Players over time",
+            Self::TickRate => "Tick rate history",
+            Self::TickTime => "Tick time history",
+            Self::MemoryPercent => "Memory usage",
+            Self::MemoryMb => "Memory history",
         }
     }
 
@@ -61,9 +61,11 @@ pub(super) fn trend(
 ) -> Div {
     let p = Palette::of(cx);
     let title = kind.title();
+    // The player count and peak already label the overview chart.
+    let players = matches!(kind, TrendKind::Players);
     let content = column()
         .gap_2()
-        .child(typography(TypeRole::Label).child(title));
+        .children((!players).then(|| typography(TypeRole::Label).child(title)));
     let Some(last) = samples.last() else {
         return content.child(
             typography(TypeRole::Subhead)
@@ -71,11 +73,16 @@ pub(super) fn trend(
                 .child("No samples recorded yet."),
         );
     };
-    let summary = format!(
-        "{} samples · Latest: {} · Local time",
-        samples.len(),
-        kind.value(last.value)
-    );
+    let count = if samples.len() == 1 {
+        "1 sample".to_owned()
+    } else {
+        format!("{} samples", samples.len())
+    };
+    let summary = if players {
+        format!("{count} · Local time")
+    } else {
+        format!("{count} · Latest {} · Local time", kind.value(last.value))
+    };
     let mut legend = row()
         .gap_x_4()
         .gap_y_1()
@@ -118,7 +125,7 @@ pub(super) fn trend(
 
 pub(super) fn hourly(buckets: Option<&[u64; 24]>, cx: &App) -> Div {
     let p = Palette::of(cx);
-    let title = "Joins by Hour";
+    let title = "Joins by hour";
     let content = column()
         .gap_2()
         .child(typography(TypeRole::Label).child(title));
@@ -178,6 +185,7 @@ pub(super) fn sparkline(samples: &Series, color: Hsla) -> impl IntoElement {
         },
     )
     .w(px(70.))
+    .min_w_0()
     .h(px(20.))
 }
 
@@ -266,6 +274,18 @@ fn paint_trend(
         };
         point(x(share as f32), y(sample.value))
     };
+    if matches!(kind, TrendKind::Players) && samples.len() > 1 && end > start {
+        let mut area = PathBuilder::fill();
+        area.move_to(point(plot.left(), plot.bottom()));
+        for sample in samples {
+            area.line_to(project(sample));
+        }
+        area.line_to(point(plot.right(), plot.bottom()));
+        area.close();
+        if let Ok(path) = area.build() {
+            window.paint_path(path, p.accent.opacity(0.065));
+        }
+    }
     if let Some(limit) = kind.goal() {
         paint_rule(
             point(plot.left(), y(limit)),
@@ -287,20 +307,20 @@ fn paint_trend(
     match active {
         Some(index) if samples.len() > 1 => {
             if index > 0 {
-                paint_series(&samples[..=index], project, p.accent, px(4.), false, window);
+                paint_series(&samples[..=index], project, p.accent, px(3.), false, window);
             }
             if index + 1 < samples.len() {
                 paint_series(
                     &samples[index..],
                     project,
-                    p.accent.opacity(0.28),
-                    px(4.),
+                    p.accent.opacity(0.5),
+                    px(3.),
                     false,
                     window,
                 );
             }
         }
-        _ => paint_series(samples, project, p.accent, px(4.), false, window),
+        _ => paint_series(samples, project, p.accent, px(3.), false, window),
     }
     paint_series(alt, project, p.muted, px(1.5), true, window);
 

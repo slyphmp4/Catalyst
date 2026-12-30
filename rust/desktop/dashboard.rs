@@ -1,293 +1,331 @@
 use gpui_kit::{
-    component::button::{Button, ButtonCustomVariant, ButtonVariants},
+    component::{
+        Disableable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
     prelude::FluentBuilder,
     *,
 };
 use serde_json::Value;
 
 use super::{
-    Desktop, Page,
-    design::{self, Metrics, Palette, TypeRole, capsule, column, row, text, typography},
+    Desktop, Page, block_icon,
+    commands::ServerAction,
+    design::{self, Metrics, Palette, TypeRole, column, glyph, row, text, typography},
     motion,
 };
 
-/// Keep the summary, the server grid and both entry points in the same column.
-pub(super) fn view(
-    this: &Desktop,
-    window: &mut Window,
-    cx: &mut Context<Desktop>,
-) -> impl IntoElement {
+pub(super) fn actions(cx: &Context<Desktop>) -> Div {
+    row()
+        .gap_2()
+        .child(
+            design::import_button("home-import").on_click(cx.listener(|this, _, w, cx| {
+                this.navigate(Page::Servers, w, cx);
+                this.fleet.update(cx, |v, cx| v.begin_import(w, cx));
+            })),
+        )
+        .child(
+            design::create_button("home-create").on_click(cx.listener(|this, _, w, cx| {
+                this.navigate(Page::Servers, w, cx);
+                this.fleet.update(cx, |v, cx| v.begin_create(w, cx));
+            })),
+        )
+}
+
+fn welcome(cx: &Context<Desktop>) -> Div {
+    let p = Palette::of(cx);
+    column()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_5()
+        .child(
+            div()
+                .relative()
+                .w(px(150.))
+                .h(px(100.))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(18.))
+                        .child(block_icon::block("starter-left", 62.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .child(block_icon::block("starter-right", 72.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(39.))
+                        .bottom_0()
+                        .child(block_icon::block("grass", 76.)),
+                ),
+        )
+        .child(
+            column()
+                .items_center()
+                .gap_2()
+                .child(typography(TypeRole::Title).child("Create your first server"))
+                .child(
+                    typography(TypeRole::RowTitle)
+                        .text_color(p.muted)
+                        .child("Start a new Minecraft world or import a Catalyst backup."),
+                ),
+        )
+        .child(actions(cx))
+}
+
+pub(super) fn view(this: &Desktop, window: &mut Window, cx: &mut Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let registry = this.registry.read(cx);
-    let count = registry.records.len();
-    // At the minimum height keep two rows and both actions above the dock.
-    // Keep the text, hit areas and horizontal grid identical at both sizes.
-    let short = window.viewport_size().height < px(665.);
-    let loading = registry.loading;
-    let error = registry.error.clone();
-    let cards = registry.records.iter().enumerate().map(|(index, record)| {
-        motion::rise(
-            SharedString::from(format!("home-card-{}", text(record, "id"))),
-            index,
-            server_card(record, short, cx),
-        )
-    });
-    let servers = if !loading && error.is_none() && count == 0 {
-        column()
-            .items_center()
-            .gap(px(14.))
-            .py(px(40.))
-            .rounded(px(20.))
-            .bg(p.panel)
-            .child(
-                div()
-                    .size(px(52.))
-                    .rounded(px(16.))
-                    .bg(p.control)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Server)
-                            .text_color(p.muted)
-                            .size(px(22.)),
-                    ),
-            )
-            .child(
-                column()
-                    .items_center()
-                    .gap_1()
-                    .child(typography(TypeRole::Label).child("No servers yet"))
-                    .child(
-                        typography(TypeRole::Subhead)
-                            .text_color(p.muted)
-                            .child("Create your first server to get started."),
-                    ),
-            )
-            .child(
-                capsule("home-create")
-                    .primary()
-                    .label("Create server")
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.navigate(Page::Servers, w, cx);
-                        this.fleet.update(cx, |v, cx| v.begin_create(w, cx));
-                    })),
-            )
+    let records = &registry.records;
+    let short = window.viewport_size().height < px(716.);
+    if records.is_empty() && registry.error.is_none() && !registry.loading {
+        return welcome(cx);
+    }
+
+    let mut body = column()
+        .w_full()
+        .pt(px(if short { 4. } else { 14. }))
+        .gap(px(if short { 10. } else { Metrics::HEADER_GAP }))
+        .pb(px(if short { 4. } else { 8. }));
+    if let Some(error) = registry.error.clone() {
+        body = body.child(
+            row()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(design::error(error, cx)))
+                .child(
+                    design::capsule("home-retry")
+                        .label("Retry")
+                        .disabled(registry.pending)
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                ),
+        );
+    }
+    if records.is_empty() {
+        if registry.loading {
+            body = body.child(
+                typography(TypeRole::Subhead)
+                    .text_color(p.muted)
+                    .child("Loading servers…"),
+            );
+        }
     } else {
-        column()
-            .gap(px(if short { 8. } else { 12. }))
-            .child(section_title("Servers", p))
-            .when(loading && count == 0, |el| {
-                el.child(
-                    div()
-                        .h(px(96.))
-                        .rounded(px(Metrics::CARD_RADIUS))
-                        .bg(p.panel),
-                )
-            })
-            .child(div().grid().grid_cols(2).gap_3().children(cards))
-    };
-    let summary = (count > 0).then(|| summary(&registry.records, short, cx));
-    let actions = (count > 0).then(|| quick_actions(short, cx));
-    design::faded(
-        design::scroll("family-home").child(
+        let cards = records.iter().enumerate().map(|(index, record)| {
+            motion::rise(
+                SharedString::from(format!("home-card-{}", text(record, "id"))),
+                index,
+                server_card(record, short, cx),
+                cx,
+            )
+        });
+        body = body.child(summary(records, short, cx)).child(
             column()
-                .w_full()
-                .pt(px(if short { 8. } else { 12. }))
-                .gap(px(if short { 16. } else { 24. }))
-                .pb(px(if short { 12. } else { Metrics::PAGE_INSET }))
-                .when_some(error, |ui, e| {
-                    ui.child(design::error(e, cx)).child(
-                        Button::new("home-retry")
-                            .ghost()
-                            .label("Retry")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    )
-                })
-                .children(summary)
-                .child(servers)
-                .children(actions),
-        ),
+                .gap(px(if short { 6. } else { 12. }))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(typography(TypeRole::Headline).child(if records.len() == 1 {
+                            "Your server"
+                        } else {
+                            "Your servers"
+                        }))
+                        .child(
+                            Button::new("view-servers")
+                                .ghost()
+                                .rounded_full()
+                                .h(px(32.))
+                                .px_2()
+                                .accessibility_label("Manage all servers")
+                                .child(
+                                    row()
+                                        .gap_1()
+                                        .child(
+                                            typography(TypeRole::Subhead)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.muted)
+                                                .child(if records.len() == 1 {
+                                                    "Manage"
+                                                } else {
+                                                    "Manage all"
+                                                }),
+                                        )
+                                        .child(glyph("icons/chevron-right.svg", p.muted, 15.)),
+                                )
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.navigate(Page::Servers, w, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(if records.len() == 1 { 1 } else { 2 })
+                        .gap(px(if short { 10. } else { 14. }))
+                        .children(cards),
+                ),
+        );
+    }
+    design::faded(
+        design::scroll("family-home").child(body),
         &design::scroll_handle("home", window, cx),
         cx,
     )
 }
 
-/// The animated count and total share a tile. Read each record only once and
-/// avoid allocating an extra list of online servers on every animation frame.
+struct Summary {
+    online: usize,
+    players: Option<u64>,
+    heap_mb: Option<u64>,
+}
+
+impl Summary {
+    fn new(records: &[Value]) -> Self {
+        let mut total = Self {
+            online: 0,
+            players: Some(0),
+            heap_mb: Some(0),
+        };
+        for record in records.iter().filter(|r| text(r, "status") == "Online") {
+            total.online += 1;
+            total.heap_mb = total
+                .heap_mb
+                .and_then(|mb| mb.checked_add(record["ramMB"].as_u64()?));
+            // An online proxy can be relaying the same players as its backends.
+            if text(record, "framework") != "Velocity" {
+                total.players = total
+                    .players
+                    .and_then(|n| n.checked_add(design::player_count(record)?));
+            }
+        }
+        total
+    }
+}
+
 fn summary(records: &[Value], short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
-    let mut online = 0;
-    let mut players = 0_u64;
-    let mut memory = 0_u64;
-    for record in records.iter().filter(|r| text(r, "status") == "Online") {
-        online += 1;
-        if let Some(n) = text(record, "players")
-            .split('/')
-            .next()
-            .and_then(|n| n.trim().parse::<u64>().ok())
-        {
-            players = players.saturating_add(n);
-        }
-        memory = memory.saturating_add(record["ramMB"].as_u64().unwrap_or_default());
-    }
-    let tile = |label: &'static str, value: AnyElement| {
-        column()
+    let total = Summary::new(records);
+    let metric = |icon, label: &'static str, value: Div| {
+        row()
             .flex_1()
             .min_w_0()
-            .gap(px(6.))
-            .px_4()
-            .py(px(if short { 8. } else { 12. }))
-            .rounded(px(Metrics::CARD_RADIUS))
-            .bg(p.panel)
+            .pl(px(if short { 18. } else { 24. }))
+            .gap(px(if short { 12. } else { 16. }))
+            .child(glyph(icon, p.accent, 22.))
             .child(
-                typography(TypeRole::Subhead)
-                    .text_color(p.muted)
-                    .child(label),
+                column()
+                    .gap(px(2.))
+                    .child(
+                        typography(TypeRole::Subhead)
+                            .text_color(p.muted)
+                            .child(label),
+                    )
+                    .child(value),
             )
-            .child(value)
+    };
+    let divider = || div().w(px(1.)).h(px(36.)).bg(p.border);
+    let online = if cx.reduce_motion() {
+        typography(TypeRole::Stat)
+            .child(total.online.to_string())
+            .into_any_element()
+    } else {
+        motion::count(total.online).into_any_element()
     };
     row()
-        .gap_3()
-        .child(tile(
-            "Servers online",
-            row()
-                .gap_1()
-                .child(motion::count(online))
-                .child(
-                    typography(TypeRole::Stat)
-                        .text_color(p.muted)
-                        .child(format!("/ {}", records.len())),
-                )
-                .into_any_element(),
-        ))
-        .child(tile(
-            "Players online",
-            typography(TypeRole::Stat)
-                .child(players.to_string())
-                .into_any_element(),
-        ))
-        .child(tile(
-            "Reserved memory",
-            typography(TypeRole::Stat)
-                .child(design::size(memory.saturating_mul(1024 * 1024)))
-                .into_any_element(),
-        ))
-}
-
-// GPUI blends a custom button's idle colour with transparency. Explicitly
-// fill these larger hit areas so they match the neighbouring stat tiles.
-fn card(id: impl Into<ElementId>, p: Palette, cx: &App) -> Button {
-    Button::new(id)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(p.panel)
-                .hover(p.hover)
-                .active(p.selected)
-                .foreground(p.text),
-        )
-        .bg(p.panel)
-        .h_auto()
-        .px_4()
         .rounded(px(Metrics::CARD_RADIUS))
+        .bg(p.panel)
+        .py(px(if short { 8. } else { 18. }))
+        .child(metric(
+            "icons/server.svg",
+            "Servers online",
+            row().gap_1().child(online).child(
+                typography(TypeRole::Stat)
+                    .text_color(p.muted)
+                    .child(format!("/ {}", records.len())),
+            ),
+        ))
+        .child(divider())
+        .child(metric(
+            "icons/users.svg",
+            "Players on game servers",
+            typography(TypeRole::Stat)
+                .child(total.players.map_or_else(|| "—".into(), |n| n.to_string())),
+        ))
+        .child(divider())
+        .child(metric(
+            "icons/memory-stick.svg",
+            "Allocated RAM",
+            typography(TypeRole::Stat).child(total.heap_mb.map_or_else(|| "—".into(), design::ram)),
+        ))
 }
 
-/// The two ways to add a server, kept on the home page so they're one click away.
-fn quick_actions(short: bool, cx: &Context<Desktop>) -> Div {
-    let p = Palette::of(cx);
-    let action = |id: &'static str, title: &'static str, detail: &'static str| {
-        card(id, p, cx)
-            .flex_1()
-            .py(px(if short { 10. } else { 16. }))
-            .child(
-                row()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .items_start()
-                            .gap(px(3.))
-                            .child(typography(TypeRole::RowTitle).child(title))
-                            .child(
-                                typography(TypeRole::Subhead)
-                                    .truncate()
-                                    .text_color(p.muted)
-                                    .child(detail),
-                            ),
-                    )
-                    .child(
-                        svg()
-                            .path("icons/chevron-right.svg")
-                            .size(px(18.))
-                            .text_color(p.muted),
-                    ),
-            )
-    };
-    column()
-        .gap_3()
-        .when(!short, |el| el.child(section_title("Add a server", p)))
-        .child(
-            row()
-                .gap_3()
-                .child(
-                    action("home-new", "New server", "Paper, Fabric, Vanilla and more").on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.navigate(Page::Servers, w, cx);
-                            this.fleet.update(cx, |v, cx| v.begin_create(w, cx));
-                        }),
-                    ),
-                )
-                .child(
-                    action("home-import", "Import server", "From a Catalyst ZIP export").on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.navigate(Page::Servers, w, cx);
-                            this.fleet.update(cx, |v, cx| v.begin_import(w, cx));
-                        }),
-                    ),
-                ),
-        )
-}
-
-fn section_title(title: &'static str, p: Palette) -> Div {
-    typography(TypeRole::Label)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text)
-        .child(title)
-}
-
-/// One server as a card: the whole card opens it, the corner button starts or stops it.
 fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
     let p = Palette::of(cx);
     let id = text(record, "id").to_owned();
-    let name = text(record, "name").to_owned();
+    let name = text(record, "name");
     let status = text(record, "status");
     let online = status == "Online";
-    let idle = matches!(status, "Offline" | "Idle");
     let caption = format!("{} {}", text(record, "framework"), text(record, "version"));
-    let players = online.then(|| text(record, "players").replace(' ', ""));
-    let inset = if short { 10. } else { 16. };
-    let process = id.clone();
+    let inset = if short { 9. } else { 16. };
     let open = id.clone();
+    let detail = |icon, label: String| {
+        row()
+            .min_w_0()
+            .gap(px(6.))
+            .child(glyph(icon, p.muted, 15.))
+            .child(
+                typography(TypeRole::Footnote)
+                    .text_color(p.muted)
+                    .truncate()
+                    .child(label),
+            )
+    };
+
+    // Let wheel input reach the grid, but block clicks on the corner control
+    // from reaching the open-server button underneath it.
     div()
+        .relative()
+        .min_w_0()
         .child(
-            card(SharedString::from(format!("home-server-{id}")), p, cx)
+            Button::new(SharedString::from(format!("home-server-{id}")))
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(p.panel)
+                        .hover(p.hover)
+                        .active(p.selected)
+                        .foreground(p.text),
+                )
+                .bg(p.panel)
+                .h_auto()
                 .w_full()
+                .px_4()
                 .py(px(inset))
-                .accessibility_label(format!("Open {name}"))
-                .on_click(cx.listener(move |this, _, w, cx| this.open_server(&open, false, w, cx)))
+                .rounded(px(Metrics::CARD_RADIUS))
+                .accessibility_label(format!("Open {name}, {caption}, {status}"))
+                .when(name.chars().count() > 22, |b| b.tooltip(name.to_owned()))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.server_action(&open, ServerAction::Open, w, cx)
+                }))
                 .child(
                     column()
                         .w_full()
-                        .gap(px(if short { 8. } else { 16. }))
+                        .min_w_0()
+                        .gap(px(if short { 4. } else { 16. }))
                         .child(
                             row()
                                 .w_full()
                                 .gap_3()
                                 .min_w_0()
-                                .when(idle || online, |header| header.pr(px(84.)))
-                                .child(design::server_icon(record, 40., cx))
+                                .child(design::server_icon(
+                                    record,
+                                    if short { 38. } else { 44. },
+                                    cx,
+                                ))
                                 .child(
                                     column()
                                         .flex_1()
@@ -299,7 +337,7 @@ fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .max_w_full()
                                                 .truncate()
-                                                .child(name),
+                                                .child(name.to_owned()),
                                         )
                                         .child(
                                             typography(TypeRole::Footnote)
@@ -308,73 +346,80 @@ fn server_card(record: &Value, short: bool, cx: &Context<Desktop>) -> Div {
                                                 .truncate()
                                                 .child(caption),
                                         ),
-                                ),
+                                )
+                                .child(design::status_pill(status, cx)),
                         )
                         .child(
                             row()
                                 .w_full()
-                                .justify_between()
-                                .child(design::status_pill(status, cx))
-                                .children(players.map(|players| {
-                                    typography(TypeRole::Footnote)
-                                        .text_color(p.muted)
-                                        .child(format!("{players} players"))
-                                })),
+                                .min_w_0()
+                                .h(px(34.))
+                                .pr(px(94.))
+                                .gap_4()
+                                .when_some(record["ramMB"].as_u64(), |el, n| {
+                                    el.child(detail("icons/memory-stick.svg", design::ram(n)))
+                                })
+                                .when_some(design::players_label(record), |el, players| {
+                                    el.child(detail("icons/users.svg", players))
+                                }),
                         ),
                 ),
         )
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top(px(inset + (40. - 34.) / 2.))
-                .right(px(16.))
-                .when(idle, |ui| {
-                    ui.child(
-                        Button::new(SharedString::from(format!("start-{process}")))
-                            .primary()
-                            .rounded_full()
-                            .h(px(34.))
-                            .w(px(72.))
-                            .px_0()
-                            .label("Start")
-                            .on_click(cx.listener({
-                                let process = process.clone();
-                                move |this, _, w, cx| this.open_server(&process, true, w, cx)
-                            })),
-                    )
-                })
-                .when(online, |ui| {
-                    ui.child(
-                        Button::new(SharedString::from(format!("stop-{process}")))
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(p.control)
-                                    .hover(p.danger.opacity(0.2))
-                                    .active(p.danger.opacity(0.3))
-                                    .foreground(p.text),
-                            )
-                            .bg(p.control)
-                            .rounded_full()
-                            .h(px(34.))
-                            .w(px(72.))
-                            .px_0()
-                            .label("Stop")
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                super::run(
-                                    this.service.clone(),
-                                    "stopServer",
-                                    serde_json::json!([process]),
-                                    w,
-                                    cx,
-                                    |this, result, _, _| {
-                                        if let Err(error) = result {
-                                            this.closing_error = Some(error);
-                                        }
-                                    },
-                                );
-                            })),
-                    )
-                }),
-        )
+        .when(online || design::can_start(status), |card| {
+            let action = if online {
+                ServerAction::Stop
+            } else {
+                ServerAction::Start
+            };
+            card.child(
+                div()
+                    .absolute()
+                    .right(px(16.))
+                    .bottom(px(inset))
+                    .block_mouse_except_scroll()
+                    .child(
+                        design::power_button(
+                            SharedString::from(format!("home-power-{id}")),
+                            name,
+                            online,
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| {
+                                this.server_action(&id, action, w, cx)
+                            }),
+                        ),
+                    ),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Summary;
+    use serde_json::json;
+
+    #[test]
+    fn online_proxies_contribute_heap_but_do_not_duplicate_players() {
+        let total = Summary::new(&[
+            json!({"status":"Online","framework":"Paper","players":"14/50","ramMB":6144}),
+            json!({"status":"Online","framework":"Purpur","players":"7 / 20","ramMB":4096}),
+            json!({"status":"Online","framework":"Velocity","players":"21/50","ramMB":1024}),
+            json!({"status":"Offline","players":"3/20","ramMB":4096}),
+            json!({"status":"Starting","players":"1/20","ramMB":2048}),
+        ]);
+        assert_eq!(total.online, 3);
+        assert_eq!(total.players, Some(21));
+        assert_eq!(total.heap_mb, Some(11264));
+    }
+
+    #[test]
+    fn unavailable_values_are_distinct_from_an_idle_fleet() {
+        let remote = Summary::new(&[json!({"status":"Online","players":"?"})]);
+        assert_eq!(remote.players, None);
+        assert_eq!(remote.heap_mb, None);
+        let idle = Summary::new(&[json!({"status":"Offline"})]);
+        assert_eq!(idle.players, Some(0));
+        assert_eq!(idle.heap_mb, Some(0));
+    }
 }

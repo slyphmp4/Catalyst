@@ -16,16 +16,19 @@ impl Catalog {
                     .items_center()
                     .gap_2()
                     .py(px(48.))
-                    .child(typography(TypeRole::Label).child("Nothing installed yet"))
+                    .child(
+                        typography(TypeRole::Label)
+                            .child(format!("No {} here yet", self.content_name())),
+                    )
                     .child(
                         typography(TypeRole::Subhead)
                             .text_color(p.muted)
-                            .child("Plugins and mods you install show up here."),
+                            .child("Only projects installed through Catalyst appear here."),
                     )
                     .child(
                         div().pt_2().child(
                             soft_capsule("explore-from-empty", cx)
-                                .label("Explore")
+                                .label(format!("Explore {}", self.content_name()))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_installed = false;
                                     cx.notify();

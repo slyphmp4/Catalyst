@@ -18,7 +18,9 @@ use super::{
 };
 use crate::desktop::{
     admin::search_input,
-    design::{Metrics, Palette, TypeRole, capsule, column, error, row, scroll, size, typography},
+    design::{
+        Metrics, Palette, TypeRole, capsule, column, error, row, size, timestamp, typography,
+    },
 };
 
 /// Height of one file row; denser than settings rows so more of a folder fits.
@@ -37,38 +39,26 @@ impl Render for Files {
                 }
             });
         }
-        let wide = window.viewport_size().width >= px(1120.);
-        let compact = wide || window.viewport_size().width < px(900.);
-        let explorer = self.render_explorer(wide, compact, cx);
-        let editor = self.render_editor(wide, cx);
-        let panels = if wide {
-            row()
-                .items_stretch()
-                .gap(px(Metrics::PAGE_INSET))
-                .flex_1()
-                .min_h_0()
-                .child(explorer.w(px(376.)).flex_shrink_0())
-                .child(editor.flex_1().min_w_0())
-        } else {
-            column()
-                .gap(px(Metrics::PAGE_INSET))
-                .child(explorer)
-                .child(editor)
-        };
-        column()
+        // Keep the editor in sight when a file opens, including at the minimum
+        // window size and when the assistant takes part of the window.
+        row()
             .size_full()
             .min_h_0()
+            .items_stretch()
             .gap(px(Metrics::GRID_GUTTER))
-            .child(if wide {
-                panels.into_any_element()
-            } else {
-                scroll("files-scroll").child(panels).into_any_element()
-            })
+            .child(
+                self.render_explorer(cx)
+                    .w(relative(0.39))
+                    .min_w(px(280.))
+                    .max_w(px(376.))
+                    .flex_shrink_0(),
+            )
+            .child(self.render_editor(cx).flex_1().min_w_0())
     }
 }
 
 impl Files {
-    fn render_explorer(&self, wide: bool, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn render_explorer(&self, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let busy = self.listing || self.load_root;
         let ready = self.browse_ready();
@@ -76,7 +66,7 @@ impl Files {
             .ghost()
             .rounded_full()
             .size(px(32.))
-            .icon(IconName::ChevronLeft)
+            .icon(Icon::empty().path("icons/arrow-up.svg"))
             .accessibility_label("Up one folder")
             .tooltip("Up one folder")
             .disabled(!ready || self.dir.is_empty())
@@ -107,105 +97,68 @@ impl Files {
                     this.list(path.clone(), window, cx);
                 }
             }));
-        // The path reads like an address bar: every folder on the way is a step back.
-        // Every step has the same size, so the bar doesn't jump while browsing.
-        let crumb = |id: ElementId, label: SharedString, current: bool| {
-            Button::new(id)
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(p.panel.opacity(0.))
-                        .hover(p.hover)
-                        .active(p.selected)
-                        .foreground(if current { p.text } else { p.muted }),
-                )
-                .compact()
-                .h(px(30.))
-                .px_2()
-                .rounded(px(8.))
-                .disabled(!ready || current)
-                .child(
-                    typography(TypeRole::Subhead)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if current { p.text } else { p.muted })
-                        .truncate()
-                        .child(label),
-                )
-        };
-        let mut breadcrumbs = row().gap(px(2.)).min_w_0().overflow_hidden().child(
-            Button::new("files-root")
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(p.panel.opacity(0.))
-                        .hover(p.hover)
-                        .active(p.selected)
-                        .foreground(p.muted),
-                )
-                .size(px(30.))
-                .rounded(px(8.))
-                .icon(IconName::Folder)
-                .accessibility_label("Server folder")
-                .tooltip("Server folder")
-                .disabled(!ready || self.dir.is_empty())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.browse_ready() {
-                        this.list(String::new(), window, cx);
-                    }
-                })),
-        );
-        let mut end = 0;
-        for (index, segment) in self.dir.split('/').filter(|s| !s.is_empty()).enumerate() {
-            end += segment.len();
-            let current = end == self.dir.len();
-            let path = self.dir[..end].to_owned();
-            breadcrumbs = breadcrumbs
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .text_color(p.tertiary)
-                        .size_3(),
-                )
-                .child(
-                    crumb(
-                        ElementId::from(("files-crumb", index)),
-                        segment.to_owned().into(),
-                        current,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.browse_ready() {
-                            this.list(path.clone(), window, cx);
-                        }
-                    })),
-                );
-            end += 1;
-        }
-        let mut header = row().gap_2().h(px(34.)).flex_shrink_0().child(
-            div()
+        let folder = if self.dir.is_empty() {
+            row()
+                .gap_2()
+                .pl_2()
                 .flex_1()
-                .min_w_0()
-                .child(row().child(self.sort_button(Sort::Name, "Name", cx))),
-        );
-        if compact {
-            header = header
-                .child(self.sort_button(Sort::Size, "Size", cx))
-                .child(self.sort_button(Sort::Modified, "Modified", cx))
-                .child(refresh);
+                .child(Icon::new(IconName::Folder).size_4().text_color(p.muted))
+                .child(typography(TypeRole::RowTitle).child("Server files"))
         } else {
-            header = header
-                .child(
-                    div()
-                        .w(px(65.))
-                        .child(self.sort_button(Sort::Size, "Size", cx)),
-                )
-                .child(
-                    div()
-                        .w(px(122.))
-                        .child(self.sort_button(Sort::Modified, "Modified", cx)),
-                )
-                .child(row().w(px(32.)).justify_center().child(refresh));
-        }
+            let view = cx.weak_entity();
+            let dir = self.dir.clone();
+            let current = dir.rsplit('/').next().unwrap_or_default().to_owned();
+            row().min_w_0().flex_1().child(up).child(
+                Button::new("files-path")
+                    .ghost()
+                    .rounded_full()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .px_2()
+                    .disabled(!ready)
+                    .accessibility_label(format!("Choose a parent folder of {dir}"))
+                    .tooltip(dir.clone())
+                    .child(
+                        typography(TypeRole::RowTitle)
+                            .min_w_0()
+                            .truncate()
+                            .child(current),
+                    )
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                        menu = menu.scrollable(true).max_w(px(340.));
+                        let mut ancestor = parent(&dir);
+                        loop {
+                            let path = ancestor.to_owned();
+                            let view = view.clone();
+                            let label = if ancestor.is_empty() {
+                                "Server files"
+                            } else {
+                                ancestor
+                            };
+                            menu = menu.item(PopupMenuItem::new(label.to_owned()).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        if this.browse_ready() {
+                                            this.list(path.clone(), window, cx);
+                                        }
+                                    });
+                                },
+                            ));
+                            if ancestor.is_empty() {
+                                break;
+                            }
+                            ancestor = parent(ancestor);
+                        }
+                        menu
+                    }),
+            )
+        };
         let search = search_input(&self.search, cx)
             .aria_label("Search this folder")
-            .h(px(32.));
-        let table = column().min_h_0().flex_1().child(header);
+            .h(px(36.))
+            .px_3();
+        let table = column().min_h_0().flex_1();
         let table = if self.visible.is_empty() {
             let message = if busy || self.list_error.is_some() {
                 None
@@ -227,7 +180,6 @@ impl Files {
             }))
         } else {
             let view = cx.weak_entity();
-            let height = self.visible.len().min(8) as f32 * ROW;
             let list = uniform_list("files-list", self.visible.len(), move |range, _, cx| {
                 let Some(view) = view.upgrade() else {
                     return Vec::new();
@@ -236,35 +188,32 @@ impl Files {
                 let p = Palette::of(cx);
                 range
                     .filter_map(|index| this.visible.get(index))
-                    .map(|&index| {
-                        this.entry_row(&this.entries[index], compact, view.downgrade(), p, cx)
-                    })
+                    .map(|&index| this.entry_row(&this.entries[index], view.downgrade(), p, cx))
                     .collect()
             })
             .track_scroll(&self.scroll)
             .w_full()
             .min_h_0();
-            table.child(if wide {
-                list.flex_1()
-            } else {
-                list.h(px(height)).flex_shrink_0()
-            })
+            table.child(list.flex_1())
         };
         column()
-            .gap(px(Metrics::TITLE_GAP))
+            .gap_2()
             .min_w_0()
             .min_h_0()
             .child(
                 row()
-                    .gap_2()
-                    .h(px(44.))
-                    .pl_1()
-                    .pr_2()
-                    .rounded(px(Metrics::FIELD_RADIUS))
-                    .bg(p.panel)
-                    .child(up)
-                    .child(breadcrumbs.flex_1())
-                    .child(div().w(px(if compact { 150. } else { 200. })).child(search)),
+                    .gap_1()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .child(folder)
+                    .child(refresh),
+            )
+            .child(
+                row()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(div().min_w_0().flex_1().child(search))
+                    .child(self.sort_control(cx)),
             )
             .when(busy, |el| {
                 el.child(
@@ -281,53 +230,73 @@ impl Files {
             .child(table)
     }
 
-    fn sort_button(&self, sort: Sort, label: &'static str, cx: &Context<Self>) -> Button {
-        let active = self.sort == sort;
-        let caption = if active {
-            SharedString::from(format!(
-                "{label} {}",
-                if self.descending { "↓" } else { "↑" }
-            ))
-        } else {
-            label.into()
+    fn sort_control(&self, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let current = self.sort;
+        let descending = self.descending;
+        let label = match current {
+            Sort::Name => "Name",
+            Sort::Size => "Size",
+            Sort::Modified => "Modified",
         };
-        Button::new(("files-sort", sort as usize))
-            .small()
-            .compact()
+        let direction = if descending {
+            "descending"
+        } else {
+            "ascending"
+        };
+        Button::new("files-sort")
             .ghost()
-            .label(caption)
-            .accessibility_label(if active {
-                format!(
-                    "Sort by {label}, {}",
-                    if self.descending {
-                        "descending"
-                    } else {
-                        "ascending"
-                    }
-                )
+            .small()
+            .rounded_full()
+            .px_2()
+            .icon(Icon::empty().path(if descending {
+                "icons/arrow-down.svg"
             } else {
-                format!("Sort by {label}")
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.sort == sort {
-                    this.descending = !this.descending;
-                } else {
-                    this.sort = sort;
-                    this.descending = false;
-                }
-                this.sort_entries(true);
-                cx.notify();
+                "icons/arrow-up.svg"
             }))
+            .label(label)
+            .dropdown_caret(true)
+            .accessibility_label(format!("Sort by {label}, {direction}"))
+            .tooltip("Sort files")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for (value, label) in [
+                    (Sort::Name, "Name"),
+                    (Sort::Size, "Size"),
+                    (Sort::Modified, "Last modified"),
+                ] {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(value == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.sort = value;
+                                    this.sort_entries(true);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu = menu.separator();
+                for (value, label) in [(false, "Ascending"), (true, "Descending")] {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(value == descending)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.descending = value;
+                                    this.sort_entries(true);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
-    fn entry_row(
-        &self,
-        entry: &Entry,
-        compact: bool,
-        view: WeakEntity<Self>,
-        p: Palette,
-        cx: &App,
-    ) -> AnyElement {
+    fn entry_row(&self, entry: &Entry, view: WeakEntity<Self>, p: Palette, cx: &App) -> AnyElement {
         let ready = self.browse_ready();
         let selected = self.editor.as_ref().is_some_and(|editor| {
             parent(&editor.path) == self.dir
@@ -338,7 +307,7 @@ impl Files {
         let bytes = entry.size;
         let open = view.clone();
         let name_click = name.clone();
-        let mut line = row()
+        let line = row()
             .id((ElementId::from("file-entry"), name.clone()))
             .w_full()
             .h(px(ROW))
@@ -399,18 +368,16 @@ impl Files {
                                             .truncate()
                                             .child(name.clone()),
                                     )
-                                    .when(compact, |el| {
-                                        el.child(
-                                            typography(TypeRole::Footnote)
-                                                .truncate()
-                                                .text_color(p.muted)
-                                                .child(format!(
-                                                    "{} · {}",
-                                                    entry_size(entry),
-                                                    modified(entry)
-                                                )),
-                                        )
-                                    }),
+                                    .child(
+                                        typography(TypeRole::Footnote)
+                                            .truncate()
+                                            .text_color(p.muted)
+                                            .child(format!(
+                                                "{} · {}",
+                                                entry_size(entry),
+                                                timestamp(&entry.modified_at, "%Y-%m-%d %H:%M")
+                                            )),
+                                    ),
                             ),
                     )
                     .on_click(move |_, window, cx| {
@@ -419,32 +386,13 @@ impl Files {
                         });
                     }),
             );
-        if !compact {
-            line = line
-                .child(
-                    typography(TypeRole::Subhead)
-                        .w(px(65.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_color(p.muted)
-                        .child(entry_size(entry)),
-                )
-                .child(
-                    typography(TypeRole::Subhead)
-                        .w(px(122.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_color(p.muted)
-                        .child(modified(entry)),
-                );
-        }
         let actions = Button::new("file-actions")
             .ghost()
             .rounded_full()
             .size(px(32.))
             .icon(IconName::Ellipsis)
             .accessibility_label(format!("Actions for {name}"))
-            .tooltip("More")
+            .tooltip("File actions")
             .disabled(!ready)
             .flex_shrink_0();
         if ready {
@@ -513,12 +461,4 @@ fn entry_size(entry: &Entry) -> String {
     } else {
         size(entry.size)
     }
-}
-
-fn modified(entry: &Entry) -> String {
-    entry
-        .modified_at
-        .get(..16)
-        .unwrap_or(&entry.modified_at)
-        .replace('T', " ")
 }

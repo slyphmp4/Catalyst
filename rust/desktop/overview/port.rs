@@ -125,7 +125,7 @@ impl Overview {
                     Ok(_) => Vec::new(),
                     Err(error) => {
                         this.working = false;
-                        this.message = Some((true, error));
+                        this.message = Some(error);
                         cx.notify();
                         return;
                     }
@@ -159,7 +159,7 @@ impl Overview {
                                 this.mutate("startServerWithSharing", json!([this.id]), window, cx)
                             }
                             Err(error) => {
-                                this.message = Some((true, error));
+                                this.message = Some(error);
                                 cx.notify();
                             }
                         }

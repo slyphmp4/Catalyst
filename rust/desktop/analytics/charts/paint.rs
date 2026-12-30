@@ -18,7 +18,17 @@ pub(super) fn paint_extent(
     window: &mut Window,
     cx: &mut App,
 ) {
-    for (value, y) in [(0., plot.bottom()), (ceiling, plot.top())] {
+    let middle = (ceiling / 2., plot.top() + plot.size.height / 2.);
+    for (value, y) in [(0., plot.bottom()), (ceiling, plot.top())]
+        .into_iter()
+        .chain((middle.0.fract() == 0.).then_some(middle))
+    {
+        paint_rule(
+            point(plot.left(), y),
+            point(plot.right(), y),
+            p.border,
+            window,
+        );
         let label = shape(
             if value.fract() == 0. {
                 format!("{value:.0}")

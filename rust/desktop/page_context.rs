@@ -36,10 +36,7 @@ impl Desktop {
                     return String::new();
                 };
                 let record = server.overview.read(cx).record();
-                let label = TABS
-                    .iter()
-                    .find(|(tab, _)| *tab == server.tab)
-                    .map_or("Overview", |(_, label)| *label);
+                let label = server.tab.label(text(record, "framework"));
                 let shown = match server.tab {
                     Tab::Overview => format!(
                         "status {}, players {}, the live console",

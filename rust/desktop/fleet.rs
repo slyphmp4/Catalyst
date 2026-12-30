@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     Registry,
+    commands::ServerAction,
     design::{Metrics, Palette, TypeRole, text},
     run,
 };
@@ -46,7 +47,7 @@ impl Sort {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Added => "Added",
+            Self::Added => "Date added",
             Self::Name => "Name",
             Self::Status => "Status",
         }
@@ -54,8 +55,7 @@ impl Sort {
 }
 
 pub enum FleetEvent {
-    Open(String),
-    Start(String),
+    Server(String, ServerAction),
     Refresh,
 }
 
@@ -63,6 +63,7 @@ pub struct Fleet {
     app: Arc<App>,
     registry: Entity<Registry>,
     search: Entity<InputState>,
+    scroll: ScrollHandle,
     page: usize,
     sort: Sort,
     picking_archive: bool,
@@ -79,11 +80,10 @@ impl Fleet {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Servers…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search servers…"));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                this.page = 0;
-                cx.notify();
+                this.show_page(0, cx);
             }
         })
         .detach();
@@ -92,12 +92,19 @@ impl Fleet {
             app,
             registry,
             search,
+            scroll: ScrollHandle::new(),
             page: 0,
             sort: Sort::Added,
             picking_archive: false,
             opening_folder: false,
             feedback: None,
         }
+    }
+
+    fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.page = page;
+        self.scroll.set_offset(Point::default());
+        cx.notify();
     }
 
     pub fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {

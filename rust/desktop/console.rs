@@ -4,7 +4,7 @@ use gpui_kit::{HighlightStyle, Hsla, SharedString, rgb};
 use regex::Regex;
 use serde_json::Value;
 
-use super::design::text;
+use super::design::{text, timestamp};
 
 /// A console line as one plain string, time first, with its color ranges. Parsed once when
 /// it arrives, because the console draws every line again on each frame of a scroll.
@@ -25,7 +25,7 @@ pub(super) enum Kind {
 
 impl Line {
     pub fn new(line: &Value) -> Self {
-        let time = clock(line);
+        let time = timestamp(text(line, "timestamp"), "%H:%M:%S");
         let (message, mut colors) = parse(text(line, "text"));
         let prefix = format!("{time}  ");
         for (range, _) in &mut colors {
@@ -57,14 +57,6 @@ impl Line {
                 )
             })
     }
-}
-
-fn clock(line: &Value) -> &str {
-    let stamp = text(line, "timestamp");
-    stamp
-        .split_once('T')
-        .and_then(|(_, time)| time.get(..8))
-        .unwrap_or(stamp)
 }
 
 #[cfg(test)]
@@ -146,15 +138,22 @@ mod tests {
 
     #[test]
     fn color_ranges_follow_the_time_in_front_of_the_message() {
+        use chrono::{Local, TimeZone, Utc};
+        let local = Utc
+            .with_ymd_and_hms(2026, 4, 4, 10, 20, 30)
+            .unwrap()
+            .with_timezone(&Local)
+            .format("%H:%M:%S")
+            .to_string();
         let line = Line::new(&serde_json::json!({
             "timestamp": "2026-04-04T10:20:30.000Z",
             "type": "stderr",
             "text": "a\x1b[38;2;1;2;3mβ\x1b[0m",
         }));
-        assert_eq!(line.text.as_ref(), "10:20:30  aβ");
+        assert_eq!(line.text.as_ref(), format!("{local}  aβ"));
         assert_eq!(line.kind, Kind::Error);
         let ranges: Vec<_> = line.highlights(rgb(0).into()).map(|(r, _)| r).collect();
-        assert_eq!(&line.text[ranges[0].clone()], "10:20:30");
+        assert_eq!(&line.text[ranges[0].clone()], local);
         assert_eq!(&line.text[ranges[1].clone()], "β");
     }
 }

@@ -85,7 +85,7 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
-            .child(motion::rise("closing", 0, content))
+            .child(motion::rise("closing", 0, content, cx))
     }
 }
 

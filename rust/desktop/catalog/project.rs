@@ -453,6 +453,7 @@ pub(super) fn avatar(project: &Project, size: f32, cx: &App) -> Div {
     let placeholder = move |initial: SharedString| {
         typography(TypeRole::Label)
             .size_full()
+            .rounded(px(IMAGE_RADIUS))
             .flex()
             .items_center()
             .justify_center()
@@ -468,6 +469,7 @@ pub(super) fn avatar(project: &Project, size: f32, cx: &App) -> Div {
         .child(if let Some(url) = &project.icon {
             img(image_source(url.clone().into()))
                 .size_full()
+                .rounded(px(IMAGE_RADIUS))
                 .object_fit(ObjectFit::Contain)
                 .with_loading({
                     let initial = initial.clone();

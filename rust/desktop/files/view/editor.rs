@@ -1,7 +1,8 @@
 use super::*;
+use crate::desktop::design::action_enabled;
 
 impl Files {
-    pub(super) fn render_editor(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_editor(&self, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let ready = self.ready();
         let shell = column().gap(px(Metrics::TITLE_GAP)).min_h_0().min_w_0();
@@ -31,6 +32,7 @@ impl Files {
         };
         let too_large = editor.input.read(cx).text().len() > EDIT_LIMIT;
         let dirty = editor.dirty();
+        let unreadable = editor.unreadable_chars(cx);
         let status: SharedString = if let Some(path) = &self.reading {
             format!("Opening {path}").into()
         } else if self.saving {
@@ -44,32 +46,33 @@ impl Files {
         };
         let controls = row()
             .gap_2()
-            .flex_wrap()
             .child(
                 capsule("reload-file")
                     .ghost()
-                    .label("Reload")
+                    .size(px(36.))
+                    .p_0()
+                    .icon(IconName::RefreshCw)
+                    .accessibility_label("Reload file")
+                    .tooltip("Reload file from disk")
                     .disabled(!ready)
                     .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
             )
             .child(
-                capsule("save-file")
-                    .primary()
-                    .label("Save File")
-                    .disabled(!ready || !dirty || too_large)
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                action_enabled(
+                    capsule("save-file").primary().label("Save"),
+                    ready && dirty && !too_large && !unreadable,
+                    p,
+                )
+                .tooltip("Save file (Ctrl+S)")
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             );
         let input = Editor::new(&editor.input)
             .bordered(false)
             .bg(p.inset)
             .rounded(px(Metrics::FIELD_RADIUS))
             .aria_label("File contents")
-            .readonly(!ready);
-        let input = if wide {
-            input.h(relative(1.))
-        } else {
-            input.h(px(360.))
-        };
+            .readonly(!ready)
+            .h(relative(1.));
         shell
             .child(
                 row()
@@ -84,7 +87,7 @@ impl Files {
                                     .truncate()
                                     .child(editor.path.clone()),
                             )
-                            .child(
+                            .when(!status.is_empty(), |el| el.child(
                                 typography(TypeRole::Subhead)
                                     .truncate()
                                     .text_color(
@@ -95,7 +98,7 @@ impl Files {
                                         },
                                     )
                                     .child(status),
-                            ),
+                            )),
                     )
                     .child(controls.flex_shrink_0()),
             )
@@ -104,11 +107,14 @@ impl Files {
                     .as_ref()
                     .map(|message| error(message.clone(), cx)),
             )
-            .when(editor.lossy, |el| {
+            .when(unreadable, |el| {
                 el.child(error(
-                    "Some characters in this file couldn't be read. If it isn't UTF-8 text, it can't be saved here.",
+                    "Some characters could not be read. Replace each � or convert the file to UTF-8 before saving.",
                     cx,
                 ))
+            })
+            .when(editor.lossy && !unreadable, |el| {
+                el.child(typography(TypeRole::Subhead).text_color(p.muted).child("Saving will convert this file to UTF-8."))
             })
             .when(too_large, |el| {
                 el.child(error("File must be 2 MB or smaller to save.", cx))
@@ -116,7 +122,7 @@ impl Files {
             .child(
                 div()
                     .min_h_0()
-                    .when(wide, |el| el.flex_1())
+                    .flex_1()
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let key = &event.keystroke;
                         if key.key == "s"

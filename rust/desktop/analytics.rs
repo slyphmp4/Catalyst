@@ -373,7 +373,11 @@ impl Render for Analytics {
         self.poll(window, cx);
         let p = Palette::of(cx);
         let refresh = capsule("analytics-refresh")
-            .label("Refresh")
+            .icon(gpui_kit::component::Icon::new(
+                gpui_kit::component::IconName::RefreshCw,
+            ))
+            .accessibility_label("Refresh analytics")
+            .tooltip("Refresh analytics")
             .loading(self.busy)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.refresh(window, cx);
@@ -397,6 +401,10 @@ impl Render for Analytics {
                 ReadStatus::Missing if !self.enabled => {
                     ("Analytics is off", "Turn it on in the server's settings.")
                 }
+                ReadStatus::Missing if self.online => (
+                    "Waiting for the first sample",
+                    "Analytics will refresh automatically.",
+                ),
                 ReadStatus::Missing => ("No data yet", "Start the server to collect activity."),
                 _ => ("Analytics", "Loading…"),
             };
@@ -431,7 +439,7 @@ impl Render for Analytics {
                                     .child(detail.to_owned()),
                             ),
                     )
-                    .child(refresh),
+                    .child(refresh.label("Refresh")),
             );
         };
         let last = snapshot.last_sample;
@@ -446,65 +454,44 @@ impl Render for Analytics {
                     .unsigned_abs()
                     < 120
             });
-        // A short status pill: live data, or why the numbers below are not current.
-        let status = match &self.read_status {
-            _ if live => "Live",
-            _ if !self.online => "Server offline",
-            _ if !self.enabled => "Analytics off",
-            _ if !self.supported => "Not supported",
-            ReadStatus::Failed(_) => "Refresh failed",
-            _ => "Waiting for data",
+        let (status, tone) = match &self.read_status {
+            ReadStatus::Failed(_) => ("Refresh failed", p.danger),
+            _ if live => ("Live", p.positive),
+            _ if !self.online => ("Offline", p.muted),
+            _ if !self.supported => ("Unsupported", p.muted),
+            _ if !self.enabled => ("Analytics off", p.muted),
+            _ => ("Last sample", p.warning),
         };
-        let updated = last.map(|last| {
-            let last = last.with_timezone(&chrono::Local);
-            if last.date_naive() == chrono::Local::now().date_naive() {
-                format!("Updated {}", last.format("%H:%M"))
-            } else {
-                format!("Updated {}", last.format("%b %e, %H:%M"))
-            }
-        });
-        let headline = row()
-            .gap_3()
-            .justify_between()
-            .flex_shrink_0()
+        let updated = last.map_or_else(
+            || status.to_owned(),
+            |last| {
+                let last = last.with_timezone(&chrono::Local);
+                let format = if last.date_naive() == chrono::Local::now().date_naive() {
+                    "%H:%M"
+                } else {
+                    "%b %e, %H:%M"
+                };
+                format!("{status} · {}", last.format(format))
+            },
+        );
+        let indicator = row()
+            .gap_2()
+            .min_w_0()
+            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(tone))
             .child(
-                row()
-                    .gap_3()
-                    .child(
-                        row()
-                            .gap_2()
-                            .px_3()
-                            .h(px(30.))
-                            .rounded_full()
-                            .bg(p.panel)
-                            .child(div().size(px(7.)).rounded_full().bg(if live {
-                                p.positive
-                            } else {
-                                p.tertiary
-                            }))
-                            .child(typography(TypeRole::Footnote).child(status)),
-                    )
-                    .children(updated.map(|updated| {
-                        typography(TypeRole::Footnote)
-                            .text_color(p.muted)
-                            .child(updated)
-                    })),
+                typography(TypeRole::Footnote)
+                    .text_color(p.muted)
+                    .min_w_0()
+                    .truncate()
+                    .child(updated),
             )
-            .child(refresh.ghost());
-        page = page.child(headline);
-        if let ReadStatus::Failed(message) = &self.read_status {
-            page = page.child(
-                typography(TypeRole::Subhead)
-                    .text_color(p.danger)
-                    .child(format!("Couldn't read analytics: {message}")),
-            );
-        }
+            .child(refresh.ghost().size(px(36.)).p_0());
         let target = cx.weak_entity();
         let (tabs, frame) = segmented(
             "analytics-tabs",
             &Pane::ALL.map(Pane::title),
             self.pane as usize,
-            108.,
+            100.,
             move |index, _, cx| {
                 let _ = target.update(cx, |this, cx| {
                     let current = this.pane as usize;
@@ -529,11 +516,26 @@ impl Render for Analytics {
         );
         let pane = if frame.progress < 1. { frame } else { detail }.panel(pane);
         let handle = self.current_scroll().clone();
-        page.child(tabs).child(faded(
+        page = page.child(
+            row()
+                .gap_2()
+                .flex_shrink_0()
+                .justify_between()
+                .child(tabs)
+                .child(indicator),
+        );
+        if let ReadStatus::Failed(message) = &self.read_status {
+            page = page.child(
+                scroll("analytics-error")
+                    .flex_none()
+                    .max_h(px(68.))
+                    .child(super::design::error(message.clone(), cx)),
+            );
+        }
+        page.child(faded(
             scroll("analytics-content")
                 .gap(px(Metrics::GRID_GUTTER))
-                .pr_2()
-                .pt_2()
+                .pt(px(4.))
                 .pb(px(Metrics::PAGE_INSET))
                 .child(pane),
             &handle,
@@ -547,4 +549,41 @@ fn supports_analytics(server: &Value) -> bool {
     framework.eq_ignore_ascii_case("paper")
         || framework.eq_ignore_ascii_case("purpur")
         || framework.eq_ignore_ascii_case("cardboard")
+}
+
+/// Keep an explicit choice, including a server with only historical data.
+/// Otherwise prefer a running server that can actually collect samples.
+pub(super) fn initial_server<'a>(records: &'a [Value], current: Option<&str>) -> Option<&'a Value> {
+    records.iter().min_by_key(|record| {
+        let supported = supports_analytics(record);
+        (
+            Some(text(record, "id")) != current,
+            !supported,
+            supported && record["analyticsEnabled"] == false,
+            text(record, "status") != "Online",
+        )
+    })
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn analytics_prefers_an_enabled_server_and_recovers_after_deletion() {
+        let records = [
+            json!({"id":"proxy", "framework":"Velocity", "status":"Online"}),
+            json!({"id":"off", "framework":"Paper", "status":"Online", "analyticsEnabled":false}),
+            json!({"id":"old", "framework":"Purpur", "status":"Offline"}),
+            json!({"id":"live", "framework":"Cardboard", "status":"Online", "analyticsEnabled":true}),
+        ];
+        assert_eq!(initial_server(&records, None), Some(&records[3]));
+        assert_eq!(initial_server(&records, Some("off")), Some(&records[1]));
+        assert_eq!(
+            initial_server(&records[..3], Some("live")),
+            Some(&records[2])
+        );
+        assert_eq!(initial_server(&records[..1], None), Some(&records[0]));
+        assert!(initial_server(&[], Some("old")).is_none());
+    }
 }

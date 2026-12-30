@@ -2,14 +2,15 @@ use gpui_kit::{
     component::{
         Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
 };
 
 use super::{
-    Desktop, Page, TABS, Tab, dashboard,
-    design::{self, Metrics, PageLayout, Palette, TypeRole, column, row, text, typography},
+    Desktop, Page, Tab, dashboard,
+    design::{self, Metrics, PageLayout, Palette, TypeRole, column, glyph, row, text, typography},
     motion,
 };
 
@@ -55,7 +56,7 @@ impl Render for Desktop {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, w, cx| this.go(false, w, cx)),
             )
-            .child(self.toolbar(layout, cx))
+            .child(self.toolbar(layout, w.viewport_size().height < px(610.), cx))
             .child(
                 row()
                     .relative()
@@ -119,9 +120,17 @@ impl Render for Desktop {
 }
 
 impl Desktop {
-    fn toolbar(&self, layout: PageLayout, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, layout: PageLayout, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = Palette::of(cx);
         let dashboard = self.page == Page::Dashboard;
+        // Home actions follow the content edge, while the assistant toggle
+        // keeps its position at the outside edge of the window.
+        let action_margin = if layout.overlay {
+            px(0.)
+        } else {
+            (layout.sidebar + layout.left - layout.right - px(Metrics::NAV_HEIGHT + 12.))
+                .max(px(0.))
+        };
         let left = if self.page == Page::Server {
             div().into_any_element()
         } else if dashboard {
@@ -138,7 +147,9 @@ impl Desktop {
             div().w(px(Metrics::NAV_HEIGHT)).into_any_element()
         };
         row()
-            .h(px(if dashboard {
+            .h(px(if dashboard && compact {
+                58.
+            } else if dashboard {
                 72.
             } else if self.assistant.read(cx).enabled() {
                 56.
@@ -147,33 +158,41 @@ impl Desktop {
             } else {
                 28.
             }))
-            .pt(px(12.))
+            .pt(px(if compact { 6. } else { 12. }))
             .flex_shrink_0()
             .pl(layout.left)
             .pr(layout.right)
-            .child(row().w_full().justify_between().child(left).when(
-                self.assistant.read(cx).enabled(),
-                |bar| {
-                    bar.child(
-                        glyph_button(
-                            "open-assistant",
-                            "Assistant",
-                            if self.show_assistant {
-                                "icons/message-circle-filled.svg"
-                            } else {
-                                "icons/message-circle.svg"
-                            },
-                            if self.show_assistant { p.text } else { p.muted },
-                            Metrics::NAV_HEIGHT,
-                        )
-                        .selected(self.show_assistant)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_assistant = !this.show_assistant;
-                            cx.notify();
-                        })),
+            .child(
+                row()
+                    .w_full()
+                    .gap_3()
+                    .child(left)
+                    .child(div().flex_1())
+                    .when(
+                        dashboard && !self.registry.read(cx).records.is_empty(),
+                        |bar| bar.child(dashboard::actions(cx).mr(action_margin)),
                     )
-                },
-            ))
+                    .when(self.assistant.read(cx).enabled(), |bar| {
+                        bar.child(
+                            glyph_button(
+                                "open-assistant",
+                                "Assistant",
+                                if self.show_assistant {
+                                    "icons/message-circle-filled.svg"
+                                } else {
+                                    "icons/message-circle.svg"
+                                },
+                                if self.show_assistant { p.text } else { p.muted },
+                                Metrics::NAV_HEIGHT,
+                            )
+                            .selected(self.show_assistant)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_assistant = !this.show_assistant;
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            )
     }
 
     /// The page switcher: a floating pill with an icon and a label per page, so the
@@ -315,19 +334,16 @@ impl Desktop {
         };
         let p = Palette::of(cx);
         let framework = text(server.overview.read(cx).record(), "framework").to_owned();
-        let visible = |(tab, _): &(Tab, &str)| match tab {
+        let visible = |tab: &Tab| match tab {
             Tab::Network => framework == "Velocity",
             Tab::Plugins => framework == "Cardboard",
             Tab::Analytics => framework != "Velocity",
             Tab::Content => framework != "Vanilla",
             _ => true,
         };
-        let tabs = TABS.into_iter().filter(visible);
+        let tabs = Tab::ALL.into_iter().filter(visible);
         let count = tabs.clone().count();
-        let current = tabs
-            .clone()
-            .position(|(tab, _)| tab == server.tab)
-            .unwrap_or(0);
+        let current = tabs.clone().position(|tab| tab == server.tab).unwrap_or(0);
         let frame = motion::selection(("server-tabs", count), current, window, cx);
         let record = server.overview.read(cx).record();
         let pane = match server.tab {
@@ -403,12 +419,8 @@ impl Desktop {
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(p.border)
-                    .children(tabs.enumerate().map(|(index, (tab, label))| {
-                        let label = match (tab, text(record, "framework")) {
-                            (Tab::Content, "Velocity") => "Plugins",
-                            (Tab::Content, "Cardboard") => "Mods",
-                            _ => label,
-                        };
+                    .children(tabs.enumerate().map(|(index, tab)| {
+                        let label = tab.label(&framework);
                         let selected = server.tab == tab;
                         Button::new(("server-tab", tab as usize))
                             .ghost()
@@ -462,63 +474,118 @@ impl Desktop {
 
     fn analytics_page(&self, cx: &Context<Self>) -> Div {
         let p = Palette::of(cx);
-        let records = &self.registry.read(cx).records;
-        let mut pane = column()
-            .size_full()
-            .min_h_0()
-            .gap(px(Metrics::GRID_GUTTER))
+        let registry = self.registry.read(cx);
+        let pane = column().size_full().min_h_0().gap(px(Metrics::GRID_GUTTER));
+        let header = row()
+            .justify_between()
+            .flex_shrink_0()
             .child(typography(TypeRole::PageTitle).child("Analytics"));
-        if records.is_empty() {
+        let Some((id, view)) = &self.standalone else {
+            let pane = pane.child(header);
+            if let Some(error) = &registry.error {
+                return pane
+                    .child(design::notice(error.clone(), p.danger, cx))
+                    .child(
+                        row().child(
+                            design::capsule("analytics-retry")
+                                .label("Retry")
+                                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        ),
+                    );
+            }
+            if registry.loading {
+                return pane.child(
+                    typography(TypeRole::Subhead)
+                        .text_color(p.muted)
+                        .child("Loading servers…"),
+                );
+            }
             return pane.child(
-                typography(TypeRole::Body)
-                    .text_color(p.muted)
-                    .child("Create a server to see its activity."),
+                column()
+                    .items_center()
+                    .gap_3()
+                    .py_10()
+                    .rounded(px(Metrics::CARD_RADIUS))
+                    .bg(p.panel)
+                    .child(glyph("icons/chart-no-axes-column.svg", p.muted, 28.))
+                    .child(typography(TypeRole::Headline).child("No analytics yet"))
+                    .child(typography(TypeRole::Subhead).text_color(p.muted).child(
+                        "Create a Paper, Purpur or Cardboard server to track player activity.",
+                    ))
+                    .child(
+                        design::create_button("analytics-create").on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.navigate(Page::Servers, w, cx);
+                                this.fleet.update(cx, |v, cx| v.begin_create(w, cx));
+                            },
+                        )),
+                    ),
             );
-        }
-        pane = pane.child(
-            row()
-                .gap_1()
-                .flex_wrap()
-                .children(records.iter().map(|record| {
+        };
+        // A wrapping list of server names could take up the entire viewport.
+        // Read the choices when opening the menu and recheck the id on selection.
+        let name = registry
+            .records
+            .iter()
+            .find(|r| text(r, "id") == id)
+            .map_or("Select server", |r| text(r, "name"));
+        let target = cx.weak_entity();
+        let picker = design::capsule("analytics-server")
+            .accessibility_label(format!("Analytics for {name}. Select server"))
+            .child(
+                row()
+                    .gap_2()
+                    .min_w_0()
+                    .max_w(px(280.))
+                    .child(glyph("icons/server.svg", p.muted, 17.))
+                    .child(
+                        typography(TypeRole::Button)
+                            .min_w_0()
+                            .truncate()
+                            .child(name.to_owned()),
+                    )
+                    .child(glyph("icons/chevron-down.svg", p.muted, 16.)),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let Some(desktop) = target.upgrade() else {
+                    return menu;
+                };
+                let this = desktop.read(cx);
+                let mut menu = menu
+                    .accessibility_label("Select server")
+                    .min_w(px(240.))
+                    .max_w(px(360.))
+                    .scrollable(true);
+                for record in &this.registry.read(cx).records {
                     let id = text(record, "id").to_owned();
-                    let selected = self
+                    let checked = this
                         .standalone
                         .as_ref()
-                        .is_some_and(|(current, _)| current == &id);
-                    let label = text(record, "name").to_owned();
-                    Button::new(SharedString::from(format!("analytics-server-{id}")))
-                        .ghost()
-                        .selected(selected)
-                        .label(label)
-                        .rounded_full()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let record = this
-                                .registry
-                                .read(cx)
-                                .records
-                                .iter()
-                                .find(|r| text(r, "id") == id)
-                                .cloned();
-                            if let Some(record) = record {
-                                this.select_analytics(record, w, cx);
-                            }
-                        }))
-                })),
-        );
-        pane.children(
-            self.standalone
-                .as_ref()
-                .map(|(_, view)| column().flex_1().min_h_0().child(view.clone())),
-        )
+                        .is_some_and(|(current, _)| *current == id);
+                    let target = target.clone();
+                    let label = format!("{} · {}", text(record, "name"), text(record, "framework"));
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, w, cx| {
+                            let _ = target.update(cx, |this, cx| {
+                                let record = this
+                                    .registry
+                                    .read(cx)
+                                    .records
+                                    .iter()
+                                    .find(|r| text(r, "id") == id)
+                                    .cloned();
+                                if let Some(record) = record {
+                                    this.select_analytics(record, w, cx);
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        pane.child(header.child(picker))
+            .child(column().flex_1().min_h_0().child(view.clone()))
     }
-}
-
-fn glyph(path: &'static str, color: Hsla, size: f32) -> Svg {
-    svg()
-        .path(path)
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(color)
 }
 
 fn glyph_button(

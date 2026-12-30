@@ -11,8 +11,55 @@ use gpui_kit::component::{
 enum Action {
     Page(Page),
     Create,
+    Import,
     Assistant,
-    Server(String, &'static str),
+    Server(String, ServerAction),
+}
+
+impl Action {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Page(Page::Dashboard) => "icons/house.svg",
+            Self::Page(Page::Servers | Page::Server) => "icons/server.svg",
+            Self::Page(Page::Analytics) => "icons/chart-no-axes-column.svg",
+            Self::Page(Page::Settings) => "icons/settings.svg",
+            Self::Create => "icons/plus.svg",
+            Self::Import => "icons/upload.svg",
+            Self::Assistant => "icons/message-circle.svg",
+            Self::Server(_, ServerAction::Open) => "icons/terminal.svg",
+            Self::Server(_, ServerAction::Start) => "icons/play.svg",
+            Self::Server(_, ServerAction::Stop) => "icons/square.svg",
+            Self::Server(_, ServerAction::Restart) => "icons/rotate-cw.svg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServerAction {
+    Open,
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServerAction {
+    fn available(self, status: &str) -> bool {
+        match self {
+            Self::Open => true,
+            Self::Start => design::can_start(status),
+            Self::Stop => matches!(status, "Online" | "Starting"),
+            Self::Restart => status == "Online",
+        }
+    }
+
+    fn description(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Open => ("Open", "console panel"),
+            Self::Start => ("Start", "launch run"),
+            Self::Stop => ("Stop", "shutdown cancel"),
+            Self::Restart => ("Restart", "reboot"),
+        }
+    }
 }
 
 struct Item {
@@ -39,9 +86,9 @@ impl Item {
 fn items(records: &[Value]) -> Vec<Item> {
     let mut list = vec![
         Item::new(
-            "Dashboard",
+            "Home",
             "Navigate",
-            "home overview",
+            "dashboard overview",
             Action::Page(Page::Dashboard),
         ),
         Item::new(
@@ -62,11 +109,17 @@ fn items(records: &[Value]) -> Vec<Item> {
             "preferences config theme ngrok",
             Action::Page(Page::Settings),
         ),
-        Item::new("Create new server", "Action", "add", Action::Create),
+        Item::new("Create server", "Action", "add new", Action::Create),
         Item::new(
-            "Open AI Assistant",
+            "Import ZIP",
             "Action",
-            "help crash",
+            "import server archive",
+            Action::Import,
+        ),
+        Item::new(
+            "Open assistant",
+            "Action",
+            "ai help crash",
             Action::Assistant,
         ),
     ];
@@ -75,23 +128,18 @@ fn items(records: &[Value]) -> Vec<Item> {
         let name = text(r, "name");
         let status = text(r, "status");
         let detail = format!("{} {} · {status}", text(r, "framework"), text(r, "version"));
-        let mut add = |verb, keywords| {
+        use ServerAction::*;
+        for action in [Open, Start, Stop, Restart]
+            .into_iter()
+            .filter(|a| a.available(status))
+        {
+            let (verb, keywords) = action.description();
             list.push(Item::new(
                 &format!("{verb} {name}"),
                 &detail,
                 keywords,
-                Action::Server(id.into(), verb),
+                Action::Server(id.into(), action),
             ))
-        };
-        add("Open", "console panel");
-        match status {
-            "Online" => {
-                add("Stop", "shutdown");
-                add("Restart", "reboot");
-            }
-            "Starting" => add("Stop", "cancel"),
-            "Offline" | "Crashed" => add("Start", "launch run"),
-            _ => {}
         }
     }
     list
@@ -178,6 +226,10 @@ impl Desktop {
         match action {
             Action::Page(page) => self.navigate(page, w, cx),
             Action::Create => self.fleet.update(cx, |fleet, cx| fleet.begin_create(w, cx)),
+            Action::Import => {
+                self.navigate(Page::Servers, w, cx);
+                self.fleet.update(cx, |fleet, cx| fleet.begin_import(w, cx));
+            }
             Action::Assistant => {
                 if self.assistant.read(cx).enabled() {
                     self.show_assistant = true;
@@ -187,44 +239,54 @@ impl Desktop {
                     self.navigate(Page::Settings, w, cx);
                 }
             }
-            Action::Server(id, verb) => {
-                let Some(record) = self
-                    .registry
-                    .read(cx)
-                    .records
-                    .iter()
-                    .find(|r| r["id"] == id)
-                else {
-                    return;
-                };
-                let status = text(record, "status");
-                match (verb, status) {
-                    ("Open", _) => self.open_server(&id, false, w, cx),
-                    ("Start", "Offline" | "Crashed") => self.open_server(&id, true, w, cx),
-                    ("Stop", "Online" | "Starting") | ("Restart", "Online") => {
-                        run(
-                            self.service.clone(),
-                            if verb == "Stop" {
-                                "stopServer"
-                            } else {
-                                "restartServer"
-                            },
-                            json!([id]),
-                            w,
-                            cx,
-                            |this, result, _, cx| {
-                                if let Err(message) = result {
-                                    this.closing_error = Some(message);
-                                }
-                                this.reload(cx);
-                            },
-                        );
-                    }
-                    _ => self.reload(cx),
-                }
-            }
+            Action::Server(id, action) => self.server_action(&id, action, w, cx),
         }
         cx.notify();
+    }
+
+    /// A card or command can outlive the status it was rendered with.
+    pub(super) fn server_action(
+        &mut self,
+        id: &str,
+        action: ServerAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing {
+            return;
+        }
+        let Some(record) = self
+            .registry
+            .read(cx)
+            .records
+            .iter()
+            .find(|r| r["id"] == id)
+        else {
+            return;
+        };
+        if !action.available(text(record, "status")) {
+            self.reload(cx);
+            return;
+        }
+        let method = match action {
+            ServerAction::Open => return self.open_server(id, false, w, cx),
+            ServerAction::Start => return self.open_server(id, true, w, cx),
+            ServerAction::Stop => "stopServer",
+            ServerAction::Restart => "restartServer",
+        };
+        run(
+            self.service.clone(),
+            method,
+            json!([id]),
+            w,
+            cx,
+            |this, result, _, cx| {
+                if let Err(message) = result {
+                    this.closing_error = Some(message);
+                }
+                this.reload(cx);
+            },
+        );
     }
 }
 
@@ -291,8 +353,17 @@ impl Render for Commands {
                     .gap_3()
                     .rounded(px(11.))
                     .cursor_pointer()
-                    .bg(if self.index == i { p.control } else { p.tray })
-                    .hover(move |el| el.bg(p.inset))
+                    .bg(if self.index == i {
+                        p.accent.opacity(0.10)
+                    } else {
+                        p.tray
+                    })
+                    .hover(move |el| el.bg(p.hover))
+                    .child(design::glyph(
+                        item.action.icon(),
+                        if self.index == i { p.accent } else { p.muted },
+                        17.,
+                    ))
                     .child(
                         typography(TypeRole::RowTitle)
                             .flex_1()
@@ -302,6 +373,8 @@ impl Render for Commands {
                     )
                     .child(
                         typography(TypeRole::Footnote)
+                            .max_w(px(152.))
+                            .truncate()
                             .text_color(p.muted)
                             .child(item.detail.clone()),
                     )
@@ -332,7 +405,7 @@ impl Render for Commands {
                     .cleanable(true)
                     .h(px(44.))
                     .rounded_full()
-                    .bg(p.inset),
+                    .bg(p.background),
             )
             .child(results)
             .child(
@@ -360,6 +433,9 @@ mod tests {
             ("launch velocity", 1),
             ("cardboard console", 1),
             ("settings", 1),
+            ("dashboard", 1),
+            ("import zip", 1),
+            ("create new", 1),
         ] {
             assert_eq!(commands.iter().filter(|i| i.matches(q)).count(), n, "{q}");
         }

@@ -15,6 +15,18 @@ impl Catalog {
                         .aria_label("Search projects")
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).text_color(p.muted))
+                        .suffix(
+                            Button::new("search-modrinth")
+                                .ghost()
+                                .rounded_full()
+                                .size(px(26.))
+                                .p_0()
+                                .icon(Icon::empty().path("icons/arrow-right.svg"))
+                                .accessibility_label("Search Modrinth")
+                                .tooltip("Search (Enter)")
+                                .disabled(self.searching)
+                                .on_click(cx.listener(|this, _, w, cx| this.submit_search(w, cx))),
+                        )
                         .h(px(SEARCH_HEIGHT))
                         .rounded_full()
                         .bg(p.inset)

@@ -94,11 +94,17 @@ impl Properties {
         cx: &mut Context<Self>,
     ) -> Property {
         let choices = Kind::choices(&line.key);
+        let secret = secret_key(&line.key);
         let input = (line.comment.is_none()
-            && !matches!(line.value.as_str(), "true" | "false")
-            && !choices.contains(&line.value.as_str()))
+            && (secret
+                || (!matches!(line.value.as_str(), "true" | "false")
+                    && !choices.contains(&line.value.as_str()))))
         .then(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(line.value.clone()));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(secret)
+                    .default_value(line.value.clone())
+            });
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if !this.load_failed {

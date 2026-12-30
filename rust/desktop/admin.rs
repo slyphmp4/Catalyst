@@ -18,7 +18,9 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::{
-    design::{Metrics, Palette, TypeRole, capsule, column, row, scroll, text, typography},
+    design::{
+        Metrics, Palette, TypeRole, capsule, column, row, scroll, text, timestamp, typography,
+    },
     run,
     segmented::segmented,
 };
@@ -75,7 +77,13 @@ pub(super) fn naked_input(state: &Entity<InputState>, cx: &gpui_kit::App) -> Inp
 }
 
 pub(super) fn search_input(state: &Entity<InputState>, cx: &gpui_kit::App) -> Input {
+    use gpui_kit::component::{Icon, IconName};
     Input::new(state)
+        .prefix(
+            Icon::new(IconName::Search)
+                .size_4()
+                .text_color(Palette::of(cx).muted),
+        )
         .bg(Palette::of(cx).inset)
         .border_color(transparent_black())
         .rounded_full()
@@ -120,18 +128,6 @@ fn cancel_dialog() -> Button {
     capsule("admin-cancel")
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx))
-}
-
-fn timestamp(stamp: &str, format: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(stamp).map_or_else(
-        |_| stamp.to_owned(),
-        |value| {
-            value
-                .with_timezone(&chrono::Local)
-                .format(format)
-                .to_string()
-        },
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,7 +297,7 @@ impl Render for Admin {
         let pages = [Page::Settings, Page::Backups];
         let (tabs, frame) = segmented(
             "admin-pages",
-            &["Settings", "Backups"],
+            &["General", "Backups"],
             pages
                 .iter()
                 .position(|page| *page == self.page)
@@ -317,7 +313,7 @@ impl Render for Admin {
         column()
             .size_full()
             .min_h_0()
-            .gap(px(Metrics::HEADER_GAP))
+            .gap(px(Metrics::TITLE_GAP))
             .child(tabs)
             .child(super::design::faded(
                 scroll(format!("admin-content-{}", self.page.title()))

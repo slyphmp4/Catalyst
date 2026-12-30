@@ -2,11 +2,18 @@ use super::{tray::TrayExt, *};
 
 impl Desktop {
     pub(super) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if let Some(server) = &self.server
+            && (page != Page::Server || server.tab != Tab::Overview)
+        {
+            server
+                .overview
+                .update(cx, |view, cx| view.conceal_address(cx));
+        }
         self.page = page;
         // An old error must not follow the user around the app.
         self.closing_error = None;
         let (route, title, id) = match page {
-            Page::Dashboard => ("/".into(), "Dashboard", None),
+            Page::Dashboard => ("/".into(), "Home", None),
             Page::Servers => ("/servers".into(), "Servers", None),
             Page::Settings => ("/settings".into(), "Settings", None),
             Page::Analytics => (
@@ -17,9 +24,9 @@ impl Desktop {
             Page::Server => match &self.server {
                 Some(server) => (
                     format!("/servers/{}", server.id),
-                    TABS.iter()
-                        .find(|(t, _)| *t == server.tab)
-                        .map_or("Overview", |(_, label)| *label),
+                    server
+                        .tab
+                        .label(text(server.overview.read(cx).record(), "framework")),
                     Some(server.id.as_str()),
                 ),
                 None => ("/servers".into(), "Servers", None),
@@ -233,13 +240,8 @@ impl Desktop {
 
     pub(super) fn ensure_analytics(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let records = &self.registry.read(cx).records;
-        let record = self
-            .standalone
-            .as_ref()
-            .and_then(|(id, _)| records.iter().find(|r| text(r, "id") == id))
-            .or_else(|| records.iter().find(|r| text(r, "status") == "Online"))
-            .or_else(|| records.first())
-            .cloned();
+        let current = self.standalone.as_ref().map(|(id, _)| id.as_str());
+        let record = analytics::initial_server(records, current).cloned();
         if let Some(record) = record {
             self.select_analytics(record, w, cx);
         } else {

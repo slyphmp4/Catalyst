@@ -8,7 +8,7 @@ impl Analytics {
                 row().child(
                     capsule("analytics-back-to-players")
                         .ghost()
-                        .label("Back to Players")
+                        .label("Back to players")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.selected_player = None;
                             cx.notify();
@@ -28,9 +28,10 @@ impl Analytics {
             };
         }
 
+        let total = snapshot.players.len();
         let mut list = column()
             .gap_3()
-            .child(section("Player Profiles", cx))
+            .child(section("Player profiles", cx))
             .child(
                 row()
                     .items_end()
@@ -38,29 +39,27 @@ impl Analytics {
                     .gap_y_2()
                     .flex_wrap()
                     .child(field(
-                        "Find a Player",
+                        "Find a player",
                         Input::new(&self.query)
-                            .small()
                             .cleanable(true)
                             .aria_label("Find a player")
                             .w(px(186.)),
                         cx,
                     ))
                     .child(field(
-                        "Sort By",
+                        "Sort by",
                         Select::new(&self.sort_control)
-                            .small()
                             .accessibility_label("Sort by")
                             .w(px(132.)),
                         cx,
                     ))
                     .child(
-                        div().h(px(28.)).flex().items_center().child(
+                        div().h(px(34.)).flex().items_center().child(
                             Checkbox::new("analytics-online-only")
                                 .label(if live {
-                                    "Online Only"
+                                    "Online only"
                                 } else {
-                                    "Online in Last Sample"
+                                    "Online at last update"
                                 })
                                 .checked(self.online_only)
                                 .on_change(cx.listener(|this, checked, _, cx| {
@@ -71,9 +70,21 @@ impl Analytics {
                         ),
                     ),
             );
-        let total = snapshot.players.len();
         if total == 0 {
-            list = list.child(muted("Player profiles will appear after players join.", p));
+            list = card(p)
+                .items_center()
+                .gap_2()
+                .py_8()
+                .child(crate::desktop::design::glyph(
+                    "icons/users.svg",
+                    p.muted,
+                    26.,
+                ))
+                .child(typography(TypeRole::Headline).child("No player profiles yet"))
+                .child(muted(
+                    "Profiles appear when the server records player activity.",
+                    p,
+                ));
         } else if self.filtered.is_empty() {
             let query = self.query.read(cx).value();
             let query = query.trim();
@@ -89,7 +100,7 @@ impl Analytics {
                     .child(muted(description, p))
                     .child(
                         capsule("analytics-clear-filters")
-                            .label("Clear Filters")
+                            .label("Clear filters")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.query
                                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -143,32 +154,28 @@ impl Analytics {
                 )
                 .child(list_rows);
         }
-        column().gap_5().child(list).child(
-            row()
-                .items_start()
-                .flex_wrap()
-                .gap_5()
-                .child(
-                    self.distribution(Distribution::Clients, &snapshot.clients, cx)
+        let mut groups = [
+            (Distribution::Clients, &snapshot.clients),
+            (Distribution::Versions, &snapshot.versions),
+            (Distribution::Systems, &snapshot.systems),
+            (Distribution::Countries, &snapshot.countries),
+        ]
+        .into_iter()
+        .filter(|(_, values)| !values.is_empty())
+        .peekable();
+        if groups.peek().is_none() {
+            return list;
+        }
+        column()
+            .gap_5()
+            .child(list)
+            .child(row().items_start().flex_wrap().gap_5().children(groups.map(
+                |(group, values)| {
+                    self.distribution(group, values, cx)
                         .flex_1()
-                        .min_w(px(220.)),
-                )
-                .child(
-                    self.distribution(Distribution::Versions, &snapshot.versions, cx)
-                        .flex_1()
-                        .min_w(px(220.)),
-                )
-                .child(
-                    self.distribution(Distribution::Systems, &snapshot.systems, cx)
-                        .flex_1()
-                        .min_w(px(220.)),
-                )
-                .child(
-                    self.distribution(Distribution::Countries, &snapshot.countries, cx)
-                        .flex_1()
-                        .min_w(px(220.)),
-                ),
-        )
+                        .min_w(px(220.))
+                },
+            )))
     }
 }
 

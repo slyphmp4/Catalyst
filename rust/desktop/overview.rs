@@ -15,6 +15,7 @@ use gpui_kit::{
         Disableable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        notification::Notification,
     },
     *,
 };
@@ -30,6 +31,7 @@ pub(super) struct Overview {
     id: String,
     record: Value,
     input: Entity<InputState>,
+    has_command: bool,
     _input: Subscription,
     logs: Vec<console::Line>,
     stats: Value,
@@ -43,10 +45,11 @@ pub(super) struct Overview {
     reading: bool,
     scroll: ScrollHandle,
     working: bool,
-    message: Option<(bool, String)>,
+    message: Option<String>,
     history: super::analytics::LiveHistory,
     /// Shows the real address for a moment while addresses are hidden.
     reveal: bool,
+    copied: Option<Task<()>>,
     /// Commands sent from this console, newest last, for arrow-key recall like in Minecraft.
     commands: VecDeque<String>,
     /// Which sent command the arrow keys show, counted back from the newest.
@@ -62,17 +65,30 @@ impl Overview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Minecraft command"));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.send(window, cx);
-            }
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.send(window, cx),
+                    InputEvent::Change => {
+                        // Rebuild the log view only when the send button changes state.
+                        let ready = !input.read(cx).value().trim().is_empty();
+                        if ready != this.has_command {
+                            this.has_command = ready;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                },
+            );
         let mut this = Self {
             service,
             id: text(record, "id").into(),
             record: record.clone(),
             input,
+            has_command: false,
             _input: subscription,
             logs: Vec::new(),
             stats: Value::Null,
@@ -89,6 +105,7 @@ impl Overview {
             message: None,
             history: Default::default(),
             reveal: false,
+            copied: None,
             commands: VecDeque::new(),
             recall: None,
         };
@@ -109,14 +126,36 @@ impl Overview {
     pub fn record(&self) -> &Value {
         &self.record
     }
+
+    pub fn conceal_address(&mut self, cx: &mut Context<Self>) {
+        if self.reveal || self.copied.is_some() {
+            self.reveal = false;
+            self.copied = None;
+            cx.notify();
+        }
+    }
+
+    fn copy_address(&mut self, address: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(address.to_owned()));
+        let timer = cx.background_executor().timer(Duration::from_secs(2));
+        self.copied = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
     pub fn set_server(&mut self, record: Value, cx: &mut Context<Self>) {
         if self.record != record {
             let status = text(&record, "status");
             if text(&self.record, "status") != status {
                 self.last_sample = None;
-                if status != "Online" {
-                    self.history = Default::default();
-                }
+                self.history = Default::default();
+                self.stats = Value::Null;
+                self.tunnel = Value::Null;
+                self.conceal_address(cx);
             }
             self.record = record;
             cx.notify();
@@ -188,15 +227,18 @@ impl Overview {
             .last_sample
             .is_none_or(|last| online && last.elapsed() > Duration::from_secs(3))
         {
-            self.last_sample = Some(Instant::now());
+            let requested = Instant::now();
+            self.last_sample = Some(requested);
             service::refresh(
                 self.service.clone(),
                 "getServerStats",
                 json!([self.id]),
                 w,
                 cx,
-                |this, result, _, _| {
-                    if let Ok(v) = result {
+                move |this, result, _, _| {
+                    if this.last_sample == Some(requested)
+                        && let Ok(v) = result
+                    {
                         let online = text(&this.record, "status") == "Online";
                         let changed = online || this.stats != v;
                         if online {
@@ -214,8 +256,11 @@ impl Overview {
                 json!([self.id]),
                 w,
                 cx,
-                |this, result, _, _| match result {
-                    Ok(v) if this.tunnel != v => {
+                move |this, result, _, cx| match result {
+                    Ok(v) if this.last_sample == Some(requested) && this.tunnel != v => {
+                        if this.tunnel["publicUrl"] != v["publicUrl"] {
+                            this.conceal_address(cx);
+                        }
                         this.tunnel = v;
                         true
                     }
@@ -239,10 +284,8 @@ impl Overview {
             && service::installing(cx)
         {
             // A server that starts now could load half of the change.
-            self.message = Some((
-                true,
-                "Wait for the plugin or mod change to finish, then try again.".into(),
-            ));
+            self.message =
+                Some("Wait for the plugin or mod change to finish, then try again.".into());
             cx.notify();
             return;
         }
@@ -260,20 +303,24 @@ impl Overview {
                 match result {
                     Ok(data) => {
                         if let Some(warning) = data["tunnelWarning"].as_str() {
-                            this.message = Some((true, warning.into()));
+                            this.message = Some(warning.into());
                         }
                         if action == "acceptEula" {
                             this.mutate("startServerWithSharing", json!([this.id]), w, cx);
                         }
                         if action == "exportServer" {
-                            this.message = Some((false, "Server export saved.".into()));
+                            w.push_notification(
+                                Notification::success("Server export saved.")
+                                    .placement(Anchor::BottomRight),
+                                cx,
+                            );
                         }
                     }
                     Err(error) => match port::taken_port(&error)
                         .filter(|_| action.starts_with("startServer"))
                     {
                         Some(taken) => this.offer_port(taken, w, cx),
-                        None => this.message = Some((true, error)),
+                        None => this.message = Some(error),
                     },
                 }
                 this.last_sample = None;
@@ -332,6 +379,7 @@ impl Overview {
         }
         self.recall = None;
         self.mutate("sendCommand", json!([self.id, value]), w, cx);
+        self.has_command = false;
         self.input
             .update(cx, |input, cx| input.set_value("", w, cx));
     }
@@ -354,24 +402,34 @@ impl Overview {
             .and_then(|back| self.commands.get(last - back))
             .cloned()
             .unwrap_or_default();
+        self.has_command = !value.is_empty();
         self.input
             .update(cx, |input, cx| input.set_value(value, w, cx));
         cx.notify();
     }
 
     fn export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        self.working = true;
+        self.message = None;
+        cx.notify();
         run(
             self.service.clone(),
             "pickExportPath",
             json!([text(&self.record, "name")]),
             w,
             cx,
-            |this, result, w, cx| match result {
-                Ok(Value::String(path)) => {
-                    this.mutate("exportServer", json!([this.id, path]), w, cx)
+            |this, result, w, cx| {
+                this.working = false;
+                match result {
+                    Ok(Value::String(path)) => {
+                        this.mutate("exportServer", json!([this.id, path]), w, cx)
+                    }
+                    Err(error) => this.message = Some(error),
+                    _ => {}
                 }
-                Err(error) => this.message = Some((true, error)),
-                _ => {}
             },
         );
     }

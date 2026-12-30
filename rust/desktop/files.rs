@@ -46,6 +46,18 @@ impl OpenFile {
     fn dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
+
+    /// Match the service's write guard. An actual U+FFFD in valid UTF-8 is fine.
+    fn unreadable_chars(&self, cx: &App) -> bool {
+        self.lossy
+            && (!self.dirty()
+                || self
+                    .input
+                    .read(cx)
+                    .text()
+                    .chunks()
+                    .any(|chunk| chunk.contains('\u{fffd}')))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -422,7 +434,7 @@ impl Files {
             return;
         };
         let input = editor.input.read(cx);
-        if input.text().len() > EDIT_LIMIT {
+        if input.text().len() > EDIT_LIMIT || editor.unreadable_chars(cx) {
             return;
         }
         let content = input.value();
@@ -448,6 +460,7 @@ impl Files {
                         if let Some(editor) = &mut this.editor {
                             editor.saved_revision = revision;
                             editor.saved_content = content.to_string();
+                            editor.lossy = false;
                             this.saved = !editor.dirty();
                         }
                         // A folder opened just before the save is still on its way.

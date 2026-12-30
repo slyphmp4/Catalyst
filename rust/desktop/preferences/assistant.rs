@@ -173,7 +173,7 @@ impl Assistant {
             review_tray: None,
             applying: false,
             route: "/".into(),
-            title: "Dashboard".into(),
+            title: "Home".into(),
             detail: String::new(),
             server: None,
         }
